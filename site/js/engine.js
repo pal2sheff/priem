@@ -8,6 +8,7 @@ export const roleItem = (form, role) => items(form).find((i) => i.role === role)
 export const answerOf = (form, answers, role) => { const it = roleItem(form, role); return it ? answers[it.id] : undefined; };
 export const optionValue = (item, label) => { const o = (item.options || []).find((x) => x.label === label); return o ? (o.value || o.label) : undefined; };
 
+const optIndex = (it, label) => it.options.findIndex((o) => o.label === label);
 const isEmpty = (v) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
 
 // Следующий раздел после sec: переход по выбранному варианту (последний такой вопрос в разделе),
@@ -20,12 +21,23 @@ export function nextSectionId(form, sec, answers) {
     const o = it.options.find((x) => x.label === answers[it.id]);
     if (o && o.goto) goto = o.goto;
   }
-  const target = goto || sec.next;
+  let target = goto || sec.next;
   if (target === "submit") return null;
-  if (target) return target;
-  const idx = form.sections.indexOf(sec);
-  const after = form.sections[idx + 1];
-  return after ? after.id : null;
+  if (!target) {
+    const after = form.sections[form.sections.indexOf(sec) + 1];
+    target = after ? after.id : null;
+  }
+  // раздел с условием по баллу (например, PHQ-9 — только при PHQ-2 ≥ 3) пропускается, если условие не выполнено
+  const t = target && sectionById(form, target);
+  if (t && t.if && !conditionMet(form, t.if, answers)) return nextSectionId(form, t, answers);
+  return target;
+}
+
+function conditionMet(form, cond, answers) {
+  const its = items(form).filter((i) => i.score === cond.score);
+  if (its.some((i) => isEmpty(answers[i.id]))) return false;
+  const sum = its.reduce((s, i) => s + optIndex(i, answers[i.id]), 0);
+  return sum >= (cond.min ?? -Infinity) && sum <= (cond.max ?? Infinity);
 }
 
 // Путь по разделам от startId с учётом ответов (с защитой от циклов).
@@ -85,13 +97,29 @@ export function validateSection(sec, answers) {
 
 // ------------------------------------------------------------------ баллы
 const band = (bands, v) => { const b = (bands || []).find(([lo, hi]) => v >= lo && v <= hi); return b ? b[2] : ""; };
-const optIndex = (it, label) => it.options.findIndex((o) => o.label === label);
-
 // Возвращает [{ id, title, value, max, label, note, partial }] только для заполненных опросников.
 export function computeScores(form, answers) {
   const all = items(form);
   const out = [];
+  const sexIt0 = roleItem(form, "sex");
+  const sexV = sexIt0 ? optionValue(sexIt0, answers[sexIt0.id]) : undefined;
   for (const sc of form.scores) {
+    if (sc.kind === "risk") {
+      const it = all.find((i) => i.role === "risk");
+      if (it && !isEmpty(answers[it.id]) && optIndex(it, answers[it.id]) > 0) {
+        out.push({ id: sc.id, title: sc.title, value: "", label: `${String(answers[it.id]).toLowerCase()} — обсудить на приёме в первую очередь`, alert: true });
+      }
+      continue;
+    }
+    if (sc.kind === "waist") {
+      const w = num(answerOf(form, answers, "waist"));
+      if (!(w > 0) || (sexV !== "male" && sexV !== "female")) continue;
+      const [hi1, hi2] = sexV === "male" ? [94, 102] : [80, 88];
+      out.push({ id: sc.id, title: sc.title, value: w, unit: "см",
+        label: w >= hi2 ? "высокий риск" : w >= hi1 ? "повышенный риск" : "в норме",
+        note: `порог для ${sexV === "male" ? "мужчин" : "женщин"}: ${hi1} и ${hi2} см` });
+      continue;
+    }
     if (sc.kind === "bmi") {
       const h = num(answerOf(form, answers, "height")), w = num(answerOf(form, answers, "weight"));
       if (h > 0 && w > 0) {
@@ -121,7 +149,8 @@ export function computeScores(form, answers) {
         note: missing ? `без ${missing} из 8 пунктов (нет ответа или «не знаю») — балл может быть выше` : "", partial: !!missing });
       continue;
     }
-    const its = all.filter((i) => i.score === sc.id);
+    const its = all.filter((i) => (sc.from || [sc.id]).includes(i.score));
+    if (sc.needs && !all.some((i) => i.score === sc.needs && !isEmpty(answers[i.id]))) continue;
     const answered = its.filter((i) => !isEmpty(answers[i.id]));
     if (!answered.length) continue;
     const v = answered.reduce((s, i) => s + optIndex(i, answers[i.id]) + (sc.offset || 0), 0);
@@ -130,7 +159,10 @@ export function computeScores(form, answers) {
     if (partial) r.note = `отвечено ${answered.length} из ${its.length}` + (r.note ? `; ${r.note}` : "");
     if (sc.qol) {
       const q = all.find((i) => i.score === sc.id + "_qol");
-      if (q && !isEmpty(answers[q.id])) r.extra = `влияние на жизнь: ${String(answers[q.id]).toLowerCase()}`;
+      if (q && !isEmpty(answers[q.id])) r.extra = `качество жизни: ${optIndex(q, answers[q.id])} из ${q.options.length - 1} — ${String(answers[q.id]).toLowerCase()}`;
+    }
+    if (sc.subscales && !partial) {
+      r.extra = sc.subscales.map((sub) => `${sub.title} ${sub.idx.reduce((t, k) => t + optIndex(its[k], answers[its[k].id]) + (sc.offset || 0), 0)} из ${sub.max}`).join(", ");
     }
     out.push(r);
   }

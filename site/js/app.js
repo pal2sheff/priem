@@ -619,12 +619,13 @@ const who = (s) => {
 };
 const sexOf = (s) => { const it = roleItem(form, "sex"); const v = it && optionValue(it, s.answers[it.id]); return v === "female" ? "Ж" : v === "male" ? "М" : ""; };
 function level(sc) {
+  if (sc.alert) return "worse";
   if (sc.partial || !sc.label) return "none";
-  if (/^(норма|минимальная|нет или минимальные|низкий|нет признаков дисфункции|скрининг отрицательный)$/.test(sc.label)) return "better";
-  if (/^(лёгкая|лёгкие|промежуточный|избыточная масса|от лёгкой до умеренной|дефицит массы)$/.test(sc.label)) return "same";
+  if (/^(норма|в норме|минимальная|нет или минимальные|низкий|нет признаков дисфункции|скрининг отрицательный|нет клинической бессонницы)$/.test(sc.label)) return "better";
+  if (/^(лёгкая|лёгкие|промежуточный|избыточная масса|от лёгкой до умеренной|дефицит массы|подпороговая|повышенный риск)$/.test(sc.label)) return "same";
   return "worse";
 }
-const scoreHtml = (sc) => `<li><div class="pr-sc-top"><b>${esc(sc.title)}</b><span class="pr-num">${esc(String(sc.value).replace(".", ","))}${sc.max ? `<small> / ${sc.max}</small>` : ""}</span></div>
+const scoreHtml = (sc) => `<li><div class="pr-sc-top"><b>${esc(sc.title)}</b><span class="pr-num">${esc(String(sc.value).replace(".", ","))}${sc.max ? `<small> / ${sc.max}</small>` : sc.unit ? `<small> ${esc(sc.unit)}</small>` : ""}</span></div>
   ${sc.label ? `<span class="badge ${level(sc)} wrap">${esc(sc.label)}</span>` : ""}${sc.extra ? `<div class="meta">${esc(sc.extra)}</div>` : ""}${sc.note ? `<div class="meta">${esc(sc.note)}</div>` : ""}</li>`;
 
 function renderList() {
@@ -681,7 +682,7 @@ function renderSubmission(s) {
     <div class="card-head"><h1>${esc(who(s))}</h1><span class="muted">№ ${s.id} · ${fmtDT(s.created_at)}</span></div>${noteOf(answerOf(form, ans, "code")) ? `<p class="muted">${esc(noteOf(answerOf(form, ans, "code")))}</p>` : ""}
     ${key ? `<section class="card pr-key">${key}</section>` : ""}
     ${scores.length ? `<section class="card"><h2>Опросники и расчёты</h2><ul class="list pr-scores">${scores.map(scoreHtml).join("")}</ul>
-      <p class="hint">Подсказка для врача, не диагноз. Формулировки вопросов в анкете могут отличаться от валидированных версий.</p></section>` : ""}
+      <p class="hint">Подсказка для врача, не диагноз. GAD-7 и PHQ — официальная русская версия; ISI, IPSS, MRS, МИЭФ-5 и STOP-Bang — по стандартным ключам с ответами из анкеты.</p></section>` : ""}
     ${sections}
     <div class="actions noprint"><button class="btn" id="print">${I("file-text")}Печать / PDF</button>
       <button class="btn danger" id="del">${I("trash-2")}Удалить анкету</button></div></div>`;
