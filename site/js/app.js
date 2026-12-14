@@ -139,7 +139,7 @@ function renderStart() {
   const d = loadDraft();
   $app.innerHTML = `<div class="page">
     <div class="pr-hero">${I("clipboard-pen-line", { size: "hero", cls: "ic-cyan" })}
-      <h1>${esc(form.title)}</h1>${d && d.code ? `<p class="pr-code">Ваш код пациента: <b>${esc(d.code)}</b></p>` : ""}</div>
+      <h1 id="home-title">${esc(form.title)}</h1>${d && d.code ? `<p class="pr-code">Ваш код пациента: <b>${esc(d.code)}</b></p>` : ""}</div>
     <section class="card">
       <ul class="pr-points">
         <li>${I("clock")}<span>Анкета обезличенная. Ответы сохраняются на этом устройстве — можно прерваться и продолжить.</span></li>
@@ -154,6 +154,23 @@ function renderStart() {
   </div>`;
   const ib = document.getElementById("install");
   if (ib) ib.addEventListener("click", install);
+  // Скрытый вход в кабинет врача (нужен в установленном приложении, где нет адресной строки):
+  // долгое нажатие на заголовок (2 с) или 5 нажатий с паузами не больше 3 с. Доступ проверяет база по коду врача.
+  const title = document.getElementById("home-title");
+  let taps = 0, tapTimer, holdTimer;
+  const openDoctor = () => { taps = 0; clearTimeout(holdTimer); location.hash = "#/doctor"; };
+  const cancelHold = () => clearTimeout(holdTimer);
+  title.addEventListener("pointerdown", () => { clearTimeout(holdTimer); holdTimer = setTimeout(openDoctor, 2000); });
+  title.addEventListener("pointerleave", cancelHold);
+  title.addEventListener("pointercancel", cancelHold);
+  title.addEventListener("pointerup", () => {
+    cancelHold();
+    taps++;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => (taps = 0), 3000);
+    if (taps >= 5) openDoctor();
+  });
+  title.addEventListener("contextmenu", (e) => e.preventDefault());
   const st = document.getElementById("start");
   if (st) st.addEventListener("click", () => { if (d) draft = d; else newDraft(); location.hash = "#/f/1"; });
   const cont = document.getElementById("cont");
