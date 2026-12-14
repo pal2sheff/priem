@@ -57,4 +57,27 @@ export function reportText(r) {
   return out.join("\n").trim();
 }
 
+// Markdown — для медкарты, заметок и ИИ-ассистентов (тот же состав, что и в PDF).
+const mdCell = (t) => String(t ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+const mdText = (t) => String(t ?? "").replace(/\r?\n/g, "  \n");
+export function reportMarkdown(r) {
+  const out = [`# ${r.title}`, "", `**${r.who}** · анкета № ${r.id} от ${r.created}${r.note ? ` · пометка врача: ${r.note}` : ""}`, ""];
+  if (r.key.length) out.push("## Основные данные (со слов пациента)", "", ...r.key.map(([k, v]) => `- **${k}:** ${v}`), "");
+  if (r.scores.length) {
+    out.push("## Опросники и расчёты", "", "| Опросник | Результат | Оценка | Примечание |", "|---|---|---|---|");
+    for (const sc of r.scores) {
+      const val = sc.value === "" ? "—" : `${String(sc.value).replace(".", ",")}${sc.max ? ` из ${sc.max}` : sc.unit ? ` ${sc.unit}` : ""}`;
+      const label = sc.alert ? `**${sc.label}**` : sc.label || "";
+      out.push(`| ${mdCell(sc.title)} | ${mdCell(val)} | ${mdCell(label)} | ${mdCell([sc.extra, sc.note].filter(Boolean).join("; "))} |`);
+    }
+    out.push("", "_Подсказка для врача, не диагноз._", "");
+  }
+  for (const sec of r.sections) {
+    out.push(`## ${sec.title}`, "");
+    for (const [q, a] of sec.rows) out.push(`- **${mdText(q)}**  \n  ${mdText(a).replace(/\n/g, "\n  ")}`);
+    out.push("");
+  }
+  return out.join("\n").trim() + "\n";
+}
+
 export { scoreLine };

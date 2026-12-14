@@ -83,22 +83,30 @@ export async function reportPdf(r) {
   return doc.output("blob");
 }
 
-// Сохранить PDF: на телефоне — меню «Поделиться» (сохранить в «Файлы», отправить, напечатать), иначе — скачать.
-export async function savePdf(blob, name) {
-  const file = new File([blob], name, { type: "application/pdf" });
+// Сохранить файлы: на телефоне — меню «Поделиться» (сохранить в «Файлы», отправить, напечатать), иначе — скачать.
+// files: [{ blob, name, type }]
+export async function saveFiles(files) {
   const mobile = /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
-  if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name }); return "shared"; }
-    catch (e) {
-      if (e && e.name === "AbortError") return "cancelled";
-      if (e && e.name === "NotAllowedError") return "needtap"; // телефон требует отдельного нажатия
+  if (mobile && navigator.canShare) {
+    let list = files.map((f) => new File([f.blob], f.name, { type: f.type }));
+    // некоторые телефоны не принимают тип text/markdown — тогда тот же файл как обычный текст
+    if (!navigator.canShare({ files: list })) list = files.map((f) => new File([f.blob], f.name, { type: f.type.startsWith("text/") ? "text/plain" : f.type }));
+    if (navigator.canShare({ files: list })) {
+      try { await navigator.share({ files: list, title: files[0].name }); return "shared"; }
+      catch (e) {
+        if (e && e.name === "AbortError") return "cancelled";
+        if (e && e.name === "NotAllowedError") return "needtap"; // телефон требует отдельного нажатия
+      }
     }
   }
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  for (const [i, f] of files.entries()) {
+    if (i) await new Promise((r) => setTimeout(r, 400)); // браузеру нужна пауза между загрузками
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(f.blob);
+    a.download = f.name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
   return "downloaded";
 }

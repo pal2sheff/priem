@@ -2,7 +2,7 @@
 import { icon } from "./icon-map.js?v=__BUILD__";
 import { downloadCsv, downloadXlsx } from "./export.js?v=__BUILD__";
 import { api, DEMO, KEY_DRAFT, safeGet, safeSet, safeDel } from "./storage.js?v=__BUILD__";
-import { buildReport, answerText } from "./report.js?v=__BUILD__";
+import { buildReport, answerText, reportMarkdown } from "./report.js?v=__BUILD__";
 import { OTHER, items, sectionById, roleItem, answerOf, optionValue, nextSectionId, prune, validateSection, computeScores } from "./engine.js?v=__BUILD__";
 
 const CFG = window.PRIEM_CONFIG || {};
@@ -715,24 +715,27 @@ function renderSubmission(s) {
     ${scores.length ? `<section class="card"><h2>Опросники и расчёты</h2><ul class="list pr-scores">${scores.map(scoreHtml).join("")}</ul>
       <p class="hint">Подсказка для врача, не диагноз. GAD-7 и PHQ — официальная русская версия; ISI, IPSS, MRS, МИЭФ-5 и STOP-Bang — по стандартным ключам с ответами из анкеты.</p></section>` : ""}
     ${sections}
-    <div class="actions noprint"><button class="btn" id="print">${I("file-down")}Скачать PDF</button>
+    <div class="actions noprint"><button class="btn" id="print">${I("file-down")}Скачать PDF и MD</button>
       <button class="btn danger" id="del">${I("trash-2")}Удалить анкету</button></div></div>`;
   import("./pdf.js?v=__BUILD__").then((m) => m.preloadPdf()).catch(() => {});
   document.getElementById("print").addEventListener("click", async (ev) => {
     const btn = ev.currentTarget;
     btn.disabled = true;
     const label = btn.innerHTML;
-    btn.textContent = "Готовим PDF…";
+    btn.textContent = "Готовим файлы…";
     try {
-      const { reportPdf, savePdf } = await import("./pdf.js?v=__BUILD__");
+      const { reportPdf, saveFiles } = await import("./pdf.js?v=__BUILD__");
       const r = buildReport(form, s, noteOf(answerOf(form, ans, "code")));
-      const blob = await reportPdf(r);
-      const name = `anketa-${r.code || s.id}-${s.created_at.slice(0, 10)}.pdf`;
-      const res = await savePdf(blob, name);
+      const base = `anketa-${r.code || s.id}-${s.created_at.slice(0, 10)}`;
+      const files = [
+        { blob: await reportPdf(r), name: `${base}.pdf`, type: "application/pdf" },
+        { blob: new Blob([reportMarkdown(r)], { type: "text/markdown;charset=utf-8" }), name: `${base}.md`, type: "text/markdown" },
+      ];
+      const res = await saveFiles(files);
       if (res === "needtap") {
-        const ok = await askConfirm("PDF готов. Нажмите «Сохранить», чтобы открыть меню телефона.", "Сохранить");
-        if (ok) await savePdf(blob, name);
-      } else if (res === "downloaded") toast("PDF сохранён в загрузки");
+        const ok = await askConfirm("PDF и MD готовы. Нажмите «Сохранить», чтобы открыть меню телефона.", "Сохранить");
+        if (ok) await saveFiles(files);
+      } else if (res === "downloaded") toast("PDF и MD сохранены в загрузки");
     } catch (e) { toast(e.message || "Не удалось создать PDF", true); }
     btn.disabled = false;
     btn.innerHTML = label;
