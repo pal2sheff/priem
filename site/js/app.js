@@ -228,6 +228,15 @@ function itemHtml(it, a) {
     case "time":
       return `<div class="field" data-field="${it.id}"><label for="f-${it.id}">${lbl}</label>${hint}<input type="time" id="f-${it.id}" data-text="${it.id}" value="${esc(v || "")}">${err}</div>`;
     default: {
+      if (it.role === "bp") {
+        const [sys = "", dia = ""] = String(v || "").split("/");
+        return `<div class="field" data-field="${it.id}"><span class="pr-q" id="l-${it.id}">${esc(it.label)}${req}</span>${hint}
+          <div class="bp" role="group" aria-labelledby="l-${it.id}">
+            <input type="text" inputmode="numeric" maxlength="3" autocomplete="off" data-bp="${it.id}" data-part="0" placeholder="верхнее" aria-label="Верхнее (систолическое)" value="${esc(sys)}">
+            <span>/</span>
+            <input type="text" inputmode="numeric" maxlength="3" autocomplete="off" data-bp="${it.id}" data-part="1" placeholder="нижнее" aria-label="Нижнее (диастолическое)" value="${esc(dia)}">
+          </div>${err}</div>`;
+      }
       const num = it.inputmode === "numeric";
       const mode = it.role === "bp" ? 'inputmode="numeric"' : num ? 'inputmode="decimal"' : "";
       return `<div class="field" data-field="${it.id}"><label for="f-${it.id}">${lbl}</label>${hint}
@@ -315,6 +324,18 @@ function mountInputs(sec) {
     saveDraft();
   });
   root.addEventListener("input", (ev) => {
+    const bp = ev.target.closest("[data-bp]");
+    if (bp) {
+      bp.value = bp.value.replace(/\D/g, "").slice(0, 3);
+      const id = bp.dataset.bp;
+      const [sys, dia] = [...root.querySelectorAll(`[data-bp="${id}"]`)].map((x) => x.value);
+      if (sys || dia) a[id] = `${sys}/${dia}`; else delete a[id];
+      if (bp.dataset.part === "0" && sys.length === 3) root.querySelector(`[data-bp="${id}"][data-part="1"]`).focus();
+      clearErr(id);
+      clearTimeout(mountInputs.t);
+      mountInputs.t = setTimeout(saveDraft, 300);
+      return;
+    }
     const t = ev.target.closest("[data-text], [data-other]");
     if (!t) return;
     const key = t.dataset.text || t.dataset.other + OTHER;

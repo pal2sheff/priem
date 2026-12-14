@@ -71,7 +71,7 @@ export function validateSection(sec, answers) {
     const s = String(v).trim();
     if (it.role === "code" && !/^\d{4,8}$/.test(s)) errs[it.id] = "Код — 4 цифры, его выдаёт координатор";
     else if (it.role === "name" && s.length < 3) errs[it.id] = "Укажите фамилию и имя";
-    else if (it.role === "bp" && !/^\d{2,3}\s*[/\\]\s*\d{2,3}$/.test(s)) errs[it.id] = "Например, 120/80";
+    else if (it.role === "bp" && !/^\d{2,3}\s*[/\\]\s*\d{2,3}$/.test(s)) errs[it.id] = "Укажите оба числа: верхнее и нижнее, например 120 и 80";
     else if (RANGES[it.role]) {
       const [lo, hi, msg] = RANGES[it.role];
       const n = num(s);
