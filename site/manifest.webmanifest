@@ -2,7 +2,7 @@
   "name": "Анкета первичного приёма клиники LMB",
   "short_name": "Анкета LMB",
   "lang": "ru",
-  "id": "./",
+  "id": "/priem/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
