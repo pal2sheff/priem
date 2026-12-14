@@ -39,6 +39,15 @@ alter table pr_submissions add column if not exists code text;
 alter table pr_codes add column if not exists draft jsonb;
 alter table pr_codes add column if not exists draft_at timestamptz;
 
+-- ключи ИИ-коннектора (ChatGPT, Claude): только чтение анкет; хранится хеш ключа
+create table if not exists pr_connector_keys (
+  id bigint generated always as identity primary key,
+  key_hash text not null unique,
+  label text,
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+
 create table if not exists pr_doctor_tokens (
   token_hash text primary key,
   created_at timestamptz not null default now(),
@@ -677,7 +686,7 @@ insert into pr_options (item, label, value) values
 do $$
 declare t text;
 begin
-  foreach t in array array['pr_config','pr_submissions','pr_codes','pr_doctor_tokens','pr_doctor_attempts','pr_items','pr_options'] loop
+  foreach t in array array['pr_config','pr_submissions','pr_codes','pr_connector_keys','pr_doctor_tokens','pr_doctor_attempts','pr_items','pr_options'] loop
     execute format('alter table %I enable row level security', t);
     execute format('revoke all on table %I from public', t);
     if exists (select 1 from pg_roles where rolname = 'anon') then execute format('revoke all on table %I from anon', t); end if;
@@ -899,6 +908,60 @@ begin
   return found;
 end $$;
 
+-- ------------------------------------------------------------ ИИ-коннектор (MCP)
+create or replace function pr_doctor_connectors(p_token text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'label', label, 'created_at', created_at, 'last_used_at', last_used_at)
+                                    order by id desc) from pr_connector_keys), '[]'::jsonb);
+end $$;
+
+create or replace function pr_doctor_new_connector(p_token text, p_label text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare k text := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''); new_id bigint;
+begin
+  if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  if (select count(*) from pr_connector_keys) >= 20 then perform pr__err('Слишком много ключей коннектора — отзовите ненужные'); end if;
+  insert into pr_connector_keys (key_hash, label) values (pr__sha(k), nullif(btrim(left(coalesce(p_label, ''), 60)), '')) returning id into new_id;
+  return jsonb_build_object('id', new_id, 'key', k);
+end $$;
+
+create or replace function pr_doctor_revoke_connector(p_token text, p_id bigint) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  delete from pr_connector_keys where id = p_id;
+  return found;
+end $$;
+
+create or replace function pr__connector_ok(p_key text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_key is null or length(p_key) <> 64 then return false; end if;
+  update pr_connector_keys set last_used_at = now() where key_hash = pr__sha(p_key);
+  return found;
+end $$;
+
+-- Анкеты для коннектора (только чтение): ответы, пометка врача к коду, номер.
+create or replace function pr_connector_list(p_key text, p_limit int default 50) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not pr__connector_ok(p_key) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(x order by (x->>'id')::bigint desc) from (
+    select jsonb_build_object('id', s.id, 'created_at', s.created_at, 'version', s.version, 'answers', s.answers, 'note', c.note) x
+    from pr_submissions s left join pr_codes c on c.code = s.code
+    order by s.id desc limit greatest(1, least(coalesce(p_limit, 50), 500))) t), '[]'::jsonb);
+end $$;
+
+create or replace function pr_connector_get(p_key text, p_id bigint) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not pr__connector_ok(p_key) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  return (select jsonb_build_object('id', s.id, 'created_at', s.created_at, 'version', s.version, 'answers', s.answers, 'note', c.note)
+          from pr_submissions s left join pr_codes c on c.code = s.code where s.id = p_id);
+end $$;
+
 -- права: браузер (роль anon) может вызывать только эти функции
 do $$
 declare f text;
@@ -912,6 +975,8 @@ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     grant execute on function pr_submit(jsonb, int, text), pr_link_info(text), pr_code_check(text), pr_draft_save(text, jsonb),
       pr_doctor_codes(text), pr_doctor_new_code(text, text), pr_doctor_update_code(text, text, text), pr_doctor_delete_code(text, text),
+      pr_doctor_connectors(text), pr_doctor_new_connector(text, text), pr_doctor_revoke_connector(text, bigint),
+      pr_connector_list(text, int), pr_connector_get(text, bigint),
       pr_doctor_activate(text), pr_doctor_check(text), pr_doctor_logout(text),
       pr_doctor_list(text), pr_doctor_delete(text, bigint) to anon;
   end if;

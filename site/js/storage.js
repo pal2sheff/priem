@@ -45,6 +45,10 @@ const supa = {
   newCode: (note) => rpc("pr_doctor_new_code", { p_token: token(), p_note: note || null }),
   updateCode: (code, note) => rpc("pr_doctor_update_code", { p_token: token(), p_code: code, p_note: note || null }),
   deleteCode: (code) => rpc("pr_doctor_delete_code", { p_token: token(), p_code: code }),
+  connectors: () => rpc("pr_doctor_connectors", { p_token: token() }),
+  newConnector: (label) => rpc("pr_doctor_new_connector", { p_token: token(), p_label: label || null }),
+  revokeConnector: (id) => rpc("pr_doctor_revoke_connector", { p_token: token(), p_id: id }),
+  connectorUrl: (key) => `${String(CFG.supabaseUrl || "").replace(/\/$/, "")}/functions/v1/priem-mcp/${key}`,
   async doctorCheck() {
     if (!token()) return false;
     try { const ok = await rpc("pr_doctor_check", { p_token: token() }); if (!ok) safeDel(KEY_TOKEN); return !!ok; } catch { return false; }
@@ -99,6 +103,10 @@ const local = {
   async updateCode(code, note) { const c = demoCodes(); const x = c.find((y) => y.code === code); if (x) { x.note = note || null; saveCodes(c); } return !!x; },
   async deleteCode(code) { const c = demoCodes(); const n = c.filter((x) => !(x.code === code && !x.used_at)); saveCodes(n); return n.length !== c.length; },
   doctorCheck: async () => !!token(),
+  connectors: async () => [],
+  async newConnector() { throw new Error("ИИ-коннектор работает только с рабочей базой, не в демо-версии."); },
+  revokeConnector: async () => true,
+  connectorUrl: (key) => `https://<проект>.supabase.co/functions/v1/priem-mcp/${key}`,
   async doctorActivate(code) {
     if (String(code).trim().toLowerCase() !== "demo") throw new Error("В демо-версии код врача: demo");
     safeSet(KEY_TOKEN, "demo");

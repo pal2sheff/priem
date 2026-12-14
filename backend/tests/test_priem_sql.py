@@ -27,7 +27,7 @@ def db():
         if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated nologin; end if;
       end $$""")
     con.execute("grant usage on schema public to anon")
-    con.execute("drop table if exists pr_options, pr_items, pr_codes, pr_submissions, pr_doctor_tokens, pr_doctor_attempts, pr_config cascade")
+    con.execute("drop table if exists pr_options, pr_items, pr_codes, pr_connector_keys, pr_submissions, pr_doctor_tokens, pr_doctor_attempts, pr_config cascade")
     con.execute(SQL)
     con.execute(SQL)  # повторный запуск безопасен
     con.execute("select pr_set_doctor_code('doctor-code-for-tests')")
@@ -68,7 +68,7 @@ def issued(db):
 
 
 def test_tables_closed(db):
-    for t in ["pr_submissions", "pr_config", "pr_doctor_tokens", "pr_items", "pr_codes"]:
+    for t in ["pr_submissions", "pr_config", "pr_doctor_tokens", "pr_items", "pr_codes", "pr_connector_keys"]:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             anon(db, f"select count(*) from {t}")
 
@@ -126,6 +126,26 @@ def test_server_draft(db):
     assert anon(db, "select pr_draft_save(%s, %s)", link, d) is False
     with pytest.raises(psycopg.errors.RaiseException):
         anon(db, "select pr_draft_save(%s, %s)", new_code(db)[1], {"x": "y" * 210000})
+
+
+def test_connector(db):
+    code, link = new_code(db, "для коннектора")
+    sid = submit(db, answers(None), link)["id"]
+    k = anon(db, "select pr_doctor_new_connector(%s, %s)", token(db), "Claude")
+    assert len(k["key"]) == 64
+    lst = anon(db, "select pr_connector_list(%s, %s)", k["key"], 10)
+    assert lst[0]["id"] == sid and lst[0]["note"] == "для коннектора"
+    one = anon(db, "select pr_connector_get(%s, %s)", k["key"], sid)
+    assert one["answers"][ROLE["code"]["id"]] == code
+    conns = anon(db, "select pr_doctor_connectors(%s)", token(db))
+    assert conns[0]["label"] == "Claude" and conns[0]["last_used_at"] and "key" not in conns[0]
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        anon(db, "select pr_connector_list(%s, 10)", "0" * 64)
+    assert anon(db, "select pr_doctor_revoke_connector(%s, %s)", token(db), k["id"]) is True
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        anon(db, "select pr_connector_get(%s, %s)", k["key"], sid)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        anon(db, "select pr_doctor_new_connector(%s, null)", "bad")
 
 
 def test_manual_code_must_be_issued(db):

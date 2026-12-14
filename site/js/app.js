@@ -2,6 +2,7 @@
 import { icon } from "./icon-map.js?v=__BUILD__";
 import { downloadCsv, downloadXlsx } from "./export.js?v=__BUILD__";
 import { api, DEMO, KEY_DRAFT, safeGet, safeSet, safeDel } from "./storage.js?v=__BUILD__";
+import { buildReport, answerText } from "./report.js?v=__BUILD__";
 import { OTHER, items, sectionById, roleItem, answerOf, optionValue, nextSectionId, prune, validateSection, computeScores } from "./engine.js?v=__BUILD__";
 
 const CFG = window.PRIEM_CONFIG || {};
@@ -455,12 +456,13 @@ async function renderDoctor(h) {
     return;
   }
   if (h === "#/doctor/links") return renderLinks();
+  if (h === "#/doctor/ai") return renderAi();
   const id = Number(h.split("/")[2]);
   if (id) return renderSubmission(doctorCache.find((x) => x.id === id));
   return renderList();
 }
 
-const doctorTabs = (on) => `<div class="seg pr-tabs"><a href="#/doctor" class="${on === "list" ? "on" : ""}">Анкеты</a><a href="#/doctor/links" class="${on === "links" ? "on" : ""}">Ссылки для пациентов</a></div>`;
+const doctorTabs = (on) => `<div class="seg pr-tabs"><a href="#/doctor" class="${on === "list" ? "on" : ""}">Анкеты</a><a href="#/doctor/links" class="${on === "links" ? "on" : ""}">Ссылки</a><a href="#/doctor/ai" class="${on === "ai" ? "on" : ""}">ИИ-коннектор</a></div>`;
 const noteOf = (code) => { const c = (codesCache || []).find((x) => x.code === String(code)); return c && c.note ? c.note : ""; };
 const linkUrl = (tok) => (/^[2-9A-HJ-NP-Z]{8}$/.test(tok) ? `${location.origin}${location.pathname}#${tok}` : `${location.origin}${location.pathname}#/k/${encodeURIComponent(tok)}`);
 const fmtD = (iso) => new Date(iso).toLocaleDateString("ru-RU");
@@ -513,6 +515,43 @@ function askNote(c) {
     const inp = dlg.querySelector("#n-v"); inp.focus();
     dlg.addEventListener("click", (e) => { const a = e.target.closest("[data-a]"); if (a) { dlg.remove(); resolve(a.dataset.a === "ok" ? inp.value : null); } });
   });
+}
+
+async function renderAi() {
+  let keys = [];
+  try { keys = await api.connectors(); } catch (e) { toast(e.message, true); }
+  $app.innerHTML = `<div class="page">${doctorTabs("ai")}
+    <section class="card"><h2>ИИ-коннектор для Claude и ChatGPT</h2>
+      <p>Ассистент сможет читать анкеты и по вашей просьбе готовить черновик записи первичного приёма в медкарту: жалобы, анамнез, данные со слов пациента, баллы опросников. Доступ только на чтение.</p>
+      <div class="note warn">Ответы анкет — данные о здоровье. При подключении они передаются компании-разработчику ассистента (Anthropic или OpenAI) за пределы Казахстана. Подключайте только с согласия пациентов и одобрения клиники; в анкетах нет ФИО — только коды.</div>
+      <div class="field"><label for="ai-label">Название ключа</label><input type="text" id="ai-label" maxlength="60" placeholder="Например: Claude врача"></div>
+      <div class="actions"><button class="btn" id="ai-new">${I("key-round")}Создать адрес коннектора</button></div>
+      <div id="ai-out"></div><p class="error" id="err" role="alert"></p></section>
+    <section class="card"><h2>Как подключить</h2>
+      <p><b>Claude</b> (claude.ai или приложение): Настройки → Коннекторы → «Добавить свой коннектор» → вставьте адрес коннектора → Добавить. Затем в чате: «Подготовь запись в медкарту по анкете 7739».</p>
+      <p><b>ChatGPT</b>: Настройки → Приложения и коннекторы → Дополнительно → включите «Режим разработчика» → «Создать» → вставьте адрес, тип аутентификации «Без аутентификации». В чате выберите коннектор в меню «+».</p>
+      <p class="hint">Адрес коннектора — как пароль: в нём ключ доступа ко всем анкетам. Не пересылайте его; если он попал к посторонним, отзовите ключ ниже.</p></section>
+    <div class="card-head"><h2>Ключи</h2></div>
+    <section class="card">${keys.length ? `<ul class="list">${keys.map((k) => `<li><div><b>${esc(k.label || "Без названия")}</b>
+      <div class="meta">создан ${fmtDT(k.created_at)} · ${k.last_used_at ? `последний запрос ${fmtDT(k.last_used_at)}` : "ещё не использовался"}</div></div>
+      <button class="btn small danger" data-revoke="${k.id}">${I("x")}Отозвать</button></li>`).join("")}</ul>` : '<p class="muted">Ключей пока нет.</p>'}</section></div>`;
+  document.getElementById("ai-new").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget; btn.disabled = true;
+    try {
+      const r = await api.newConnector(document.getElementById("ai-label").value.trim());
+      const url = api.connectorUrl(r.key);
+      await renderAi();
+      document.getElementById("ai-out").innerHTML = `<div class="pr-new"><p><b>Адрес коннектора</b> — скопируйте сейчас, повторно он не показывается:</p>
+        <input type="text" readonly class="pr-linkval" value="${esc(url)}" aria-label="Адрес коннектора">
+        <div class="actions pr-link-act"><button class="btn small" id="ai-copy">${I("copy")}Скопировать</button></div></div>`;
+      document.getElementById("ai-copy").addEventListener("click", () => copyText(url));
+      document.getElementById("ai-out").scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (e) { document.getElementById("err").textContent = e.message; btn.disabled = false; }
+  });
+  document.querySelectorAll("[data-revoke]").forEach((b) => b.addEventListener("click", async () => {
+    if (!(await askConfirm("Отозвать ключ? Ассистенты с этим адресом сразу потеряют доступ к анкетам.", "Отозвать", "danger"))) return;
+    try { await api.revokeConnector(Number(b.dataset.revoke)); toast("Ключ отозван"); renderAi(); } catch (e) { toast(e.message, true); }
+  }));
 }
 
 function renderLinks() {
@@ -658,14 +697,6 @@ function renderList() {
   });
 }
 
-function answerText(it, ans) {
-  const v = ans[it.id];
-  if (v === undefined || v === null || v === "") return "";
-  let t = Array.isArray(v) ? v.join("; ") : String(v);
-  if (ans[it.id + OTHER]) t = t.replace("Другое", `Другое: ${ans[it.id + OTHER]}`);
-  if (it.type === "scale") t = `${v} из ${it.max}`;
-  return t;
-}
 
 function renderSubmission(s) {
   if (!s) { $app.innerHTML = '<div class="page"><p>Анкета не найдена.</p><a href="#/doctor">К списку</a></div>'; return; }
@@ -684,9 +715,28 @@ function renderSubmission(s) {
     ${scores.length ? `<section class="card"><h2>Опросники и расчёты</h2><ul class="list pr-scores">${scores.map(scoreHtml).join("")}</ul>
       <p class="hint">Подсказка для врача, не диагноз. GAD-7 и PHQ — официальная русская версия; ISI, IPSS, MRS, МИЭФ-5 и STOP-Bang — по стандартным ключам с ответами из анкеты.</p></section>` : ""}
     ${sections}
-    <div class="actions noprint"><button class="btn" id="print">${I("file-text")}Печать / PDF</button>
+    <div class="actions noprint"><button class="btn" id="print">${I("file-down")}Скачать PDF</button>
       <button class="btn danger" id="del">${I("trash-2")}Удалить анкету</button></div></div>`;
-  document.getElementById("print").addEventListener("click", () => window.print());
+  import("./pdf.js?v=__BUILD__").then((m) => m.preloadPdf()).catch(() => {});
+  document.getElementById("print").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    const label = btn.innerHTML;
+    btn.textContent = "Готовим PDF…";
+    try {
+      const { reportPdf, savePdf } = await import("./pdf.js?v=__BUILD__");
+      const r = buildReport(form, s, noteOf(answerOf(form, ans, "code")));
+      const blob = await reportPdf(r);
+      const name = `anketa-${r.code || s.id}-${s.created_at.slice(0, 10)}.pdf`;
+      const res = await savePdf(blob, name);
+      if (res === "needtap") {
+        const ok = await askConfirm("PDF готов. Нажмите «Сохранить», чтобы открыть меню телефона.", "Сохранить");
+        if (ok) await savePdf(blob, name);
+      } else if (res === "downloaded") toast("PDF сохранён в загрузки");
+    } catch (e) { toast(e.message || "Не удалось создать PDF", true); }
+    btn.disabled = false;
+    btn.innerHTML = label;
+  });
   document.getElementById("del").addEventListener("click", async () => {
     if (!(await askConfirm("Удалить эту анкету безвозвратно?", "Удалить", "danger"))) return;
     try { await api.remove(s.id); doctorCache = null; toast("Анкета удалена"); location.hash = "#/doctor"; }
