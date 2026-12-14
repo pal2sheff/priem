@@ -35,7 +35,7 @@ export function nextSectionId(form, sec, answers) {
 
 function conditionMet(form, cond, answers) {
   const its = items(form).filter((i) => i.score === cond.score);
-  if (its.some((i) => isEmpty(answers[i.id]))) return false;
+  if (its.some((i) => isEmpty(answers[i.id]) || optIndex(i, answers[i.id]) < 0)) return false;
   const sum = its.reduce((s, i) => s + optIndex(i, answers[i.id]), 0);
   return sum >= (cond.min ?? -Infinity) && sum <= (cond.max ?? Infinity);
 }
@@ -151,7 +151,8 @@ export function computeScores(form, answers) {
     }
     const its = all.filter((i) => (sc.from || [sc.id]).includes(i.score));
     if (sc.needs && !all.some((i) => i.score === sc.needs && !isEmpty(answers[i.id]))) continue;
-    const answered = its.filter((i) => !isEmpty(answers[i.id]));
+    // ответы старой версии анкеты, которых нет среди нынешних вариантов, в сумму не входят
+    const answered = its.filter((i) => !isEmpty(answers[i.id]) && optIndex(i, answers[i.id]) >= 0);
     if (!answered.length) continue;
     const v = answered.reduce((s, i) => s + optIndex(i, answers[i.id]) + (sc.offset || 0), 0);
     const partial = answered.length < its.length;
@@ -159,7 +160,7 @@ export function computeScores(form, answers) {
     if (partial) r.note = `отвечено ${answered.length} из ${its.length}` + (r.note ? `; ${r.note}` : "");
     if (sc.qol) {
       const q = all.find((i) => i.score === sc.id + "_qol");
-      if (q && !isEmpty(answers[q.id])) r.extra = `качество жизни: ${optIndex(q, answers[q.id])} из ${q.options.length - 1} — ${String(answers[q.id]).toLowerCase()}`;
+      if (q && !isEmpty(answers[q.id]) && optIndex(q, answers[q.id]) >= 0) r.extra = `качество жизни: ${optIndex(q, answers[q.id])} из ${q.options.length - 1} — ${String(answers[q.id]).toLowerCase()}`;
     }
     if (sc.subscales && !partial) {
       r.extra = sc.subscales.map((sub) => `${sub.title} ${sub.idx.reduce((t, k) => t + optIndex(its[k], answers[its[k].id]) + (sc.offset || 0), 0)} из ${sub.max}`).join(", ");
