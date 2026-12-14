@@ -13,14 +13,14 @@ export function safeSet(key, value) { try { localStorage.setItem(key, value); re
 export function safeDel(key) { try { localStorage.removeItem(key); } catch { /* ignore */ } }
 const token = () => safeGet(KEY_TOKEN) || "";
 
-async function rpc(fn, args) {
+async function rpc(fn, args, keepalive = false) {
   const key = CFG.supabaseKey || "";
   const headers = { apikey: key, "Content-Type": "application/json" };
   if (key.startsWith("eyJ")) headers.Authorization = `Bearer ${key}`;
   let res;
   try {
     res = await fetch(`${String(CFG.supabaseUrl || "").replace(/\/$/, "")}/rest/v1/rpc/${fn}`, {
-      method: "POST", headers, body: JSON.stringify(args), cache: "no-store",
+      method: "POST", headers, body: JSON.stringify(args), cache: "no-store", keepalive,
     });
   } catch {
     throw new Error("Нет соединения с сервером. Проверьте интернет и повторите попытку — ответы сохранены на этом устройстве.");
@@ -40,6 +40,7 @@ const supa = {
   submit: (answers, version, link) => rpc("pr_submit", { p_answers: answers, p_version: version, p_token: link || null }),
   linkInfo: (link) => rpc("pr_link_info", { p_token: link }),
   codeCheck: (code) => rpc("pr_code_check", { p_code: code }),
+  draftSave: (link, d, keepalive) => rpc("pr_draft_save", { p_token: link, p_draft: d }, keepalive),
   codes: () => rpc("pr_doctor_codes", { p_token: token() }),
   newCode: (note) => rpc("pr_doctor_new_code", { p_token: token(), p_note: note || null }),
   updateCode: (code, note) => rpc("pr_doctor_update_code", { p_token: token(), p_code: code, p_note: note || null }),
@@ -78,10 +79,11 @@ const local = {
     if (codeId) answers = { ...answers, [codeId]: c.code };
     list.push({ id, created_at: new Date().toISOString(), version, answers });
     safeSet(KEY_DEMO, JSON.stringify(list));
-    c.used_at = new Date().toISOString(); c.submission_id = id; saveCodes(codes);
+    c.used_at = new Date().toISOString(); c.submission_id = id; c.draft = null; saveCodes(codes);
     return { id };
   },
-  async linkInfo(link) { const c = demoCodes().find((x) => x.token === link); return c ? { code: c.code, used: !!c.used_at } : { error: BADLINK }; },
+  async linkInfo(link) { const c = demoCodes().find((x) => x.token === link); return c ? { code: c.code, used: !!c.used_at, draft: c.used_at ? null : c.draft || null } : { error: BADLINK }; },
+  async draftSave(link, d) { const cs = demoCodes(); const c = cs.find((x) => x.token === link && !x.used_at); if (!c) return false; c.draft = d; c.draft_at = new Date().toISOString(); saveCodes(cs); return true; },
   async codeCheck(code) { const c = demoCodes().find((x) => x.code === String(code).trim()); return !c ? { error: NOCODE } : c.used_at ? { error: USED } : { ok: true }; },
   codes: async () => demoCodes().slice().reverse(),
   async newCode(note) {

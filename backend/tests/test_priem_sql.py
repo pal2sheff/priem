@@ -94,7 +94,7 @@ def test_patient_cannot_read(db):
 
 def test_personal_link(db):
     code, link = new_code(db, "приём 10:30")
-    assert anon(db, "select pr_link_info(%s)", link) == {"code": code, "used": False}
+    assert anon(db, "select pr_link_info(%s)", link) == {"code": code, "used": False, "draft": None}
     assert "error" in anon(db, "select pr_link_info(%s)", "wrong-token-123")
     # по ссылке код подставляет сервер, даже если в ответах его нет или он другой
     r = submit(db, answers(None), link)
@@ -111,6 +111,21 @@ def test_personal_link(db):
     c2, l2 = new_code(db)
     assert anon(db, "select pr_doctor_delete_code(%s, %s)", token(db), c2) is True
     assert "error" in anon(db, "select pr_link_info(%s)", l2)
+
+
+def test_server_draft(db):
+    code, link = new_code(db)
+    assert anon(db, "select pr_link_info(%s)", link)["draft"] is None
+    d = {"answers": {ROLE["age"]["id"]: "52"}, "steps": ["s1"], "savedAt": 1}
+    assert anon(db, "select pr_draft_save(%s, %s)", link, d) is True
+    assert anon(db, "select pr_link_info(%s)", link)["draft"] == d
+    assert anon(db, "select pr_draft_save(%s, %s)", "wrong-token-1", d) is False
+    assert next(c for c in anon(db, "select pr_doctor_codes(%s)", token(db)) if c["code"] == code)["draft_at"]
+    submit(db, answers(None), link)
+    assert anon(db, "select pr_link_info(%s)", link)["draft"] is None  # после отправки черновик удалён
+    assert anon(db, "select pr_draft_save(%s, %s)", link, d) is False
+    with pytest.raises(psycopg.errors.RaiseException):
+        anon(db, "select pr_draft_save(%s, %s)", new_code(db)[1], {"x": "y" * 210000})
 
 
 def test_manual_code_must_be_issued(db):

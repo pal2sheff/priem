@@ -78,9 +78,33 @@ function loadDraft() {
   safeDel(KEY_DRAFT);
   return null;
 }
+// Черновик по персональной ссылке дублируется на сервер: по той же ссылке ответы
+// восстановятся в другом браузере, в установленном приложении или на другом телефоне.
+let remoteTimer = null;
+const remotePayload = () => ({ version: draft.version, answers: draft.answers, steps: draft.steps, savedAt: draft.savedAt, touched: !!draft.touched });
+function flushRemote(keepalive = false) {
+  clearTimeout(remoteTimer); remoteTimer = null;
+  if (!draft || !draft.link || !draft.touched) return;
+  api.draftSave(draft.link, remotePayload(), keepalive).catch(() => { /* нет связи — сохранится при следующем изменении */ });
+}
+function scheduleRemote() {
+  if (!draft || !draft.link) return;
+  clearTimeout(remoteTimer);
+  remoteTimer = setTimeout(flushRemote, 1500);
+}
+const flushAll = () => {
+  if (!draft) return;
+  clearTimeout(mountInputs.t);
+  safeSet(KEY_DRAFT, JSON.stringify(draft));
+  if (remoteTimer) flushRemote(true);
+};
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushAll(); });
+window.addEventListener("pagehide", flushAll);
+
 function saveDraft(touch = true) {
   draft.savedAt = Date.now();
   if (touch) draft.touched = true;
+  if (touch) scheduleRemote();
   if (!safeSet(KEY_DRAFT, JSON.stringify(draft))) toast("Браузер не сохраняет черновик (приватный режим) — не закрывайте страницу до отправки", true);
 }
 // link/code — персональная ссылка: код уже известен, раздел ввода кода пропускается.
@@ -105,7 +129,15 @@ async function openLink(link) {
   try { info = await api.linkInfo(link); } catch (e) { info = { error: e.message }; }
   const d = loadDraft();
   if (info && info.code && !info.used) {
-    if (!(d && d.link === link)) newDraft(link, info.code); else draft = d;
+    const local = d && d.link === link ? d : null;
+    const remote = info.draft && info.draft.version === form.version && Array.isArray(info.draft.steps) && info.draft.steps.length ? info.draft : null;
+    if (remote && (!local || (remote.savedAt || 0) > (local.savedAt || 0))) {
+      // продолжить с ответами, сохранёнными на сервере (другой браузер или телефон)
+      draft = { version: form.version, answers: remote.answers || {}, steps: remote.steps, savedAt: remote.savedAt || Date.now(),
+        touched: true, link, code: info.code };
+      safeSet(KEY_DRAFT, JSON.stringify(draft));
+    } else if (local) draft = local;
+    else newDraft(link, info.code);
     location.replace("#/");
     return;
   }
@@ -254,6 +286,10 @@ function progress() {
   return Math.round((draft.steps.length / (draft.steps.length + rest)) * 100);
 }
 
+// «Назад» — на предыдущий раздел анкеты (а не по истории браузера: после восстановления
+// черновика на другом устройстве в истории браузера прошлых разделов нет).
+const goBack = () => { if (draft && draft.steps.length > 1) location.hash = `#/f/${draft.steps.length - 1}`; else location.hash = "#/"; };
+
 function renderSection() {
   const sec = sectionById(form, draft.steps[draft.steps.length - 1]);
   const a = draft.answers;
@@ -263,8 +299,8 @@ function renderSection() {
       <section class="card"><h1>${esc(sec.title)}</h1><p>${nl2br(sec.description.replace(/\s*Если нажмёте «Отправить».*$/s, ""))}</p>
       <p class="muted">Ответы не отправлены. Если передумаете, вернитесь к согласию.</p></section>
       <div class="actions"><button class="btn wide" id="back2">${I("chevron-left")}Вернуться к согласию</button></div></div>`;
-    document.getElementById("back2").addEventListener("click", () => history.back());
-    document.getElementById("pr-back").addEventListener("click", () => history.back());
+    document.getElementById("back2").addEventListener("click", goBack);
+    document.getElementById("pr-back").addEventListener("click", goBack);
     return;
   }
   $app.innerHTML = `<div class="page pr-page">${topBar(progress())}
@@ -279,8 +315,8 @@ function renderSection() {
   </div>`;
   mountInputs(sec);
   const prev = document.getElementById("prev");
-  if (prev) prev.addEventListener("click", () => history.back());
-  document.getElementById("pr-back").addEventListener("click", () => (draft.steps.length > 1 ? history.back() : (location.hash = "#/")));
+  if (prev) prev.addEventListener("click", goBack);
+  document.getElementById("pr-back").addEventListener("click", goBack);
   document.getElementById("next").addEventListener("click", (ev) => goNext(sec, ev.currentTarget));
 }
 
@@ -388,6 +424,7 @@ async function goNext(sec, btn) {
   try {
     const answers = prune(form, draft.answers, draft.steps);
     const res = await api.submit(answers, form.version, draft.link, roleItem(form, "code").id);
+    clearTimeout(remoteTimer); remoteTimer = null;
     safeDel(KEY_DRAFT);
     draft = null;
     location.replace(`#/done/${res.id}`);
@@ -484,7 +521,8 @@ function renderLinks() {
   const row = (c) => `<li data-q="${esc((c.code + " " + (c.note || "")).toLowerCase())}" data-st="${c.used_at ? "done" : "wait"}">
     <div class="pr-lrow"><div><b class="pr-lcode">${esc(c.code)}</b>${c.note ? ` <span>${esc(c.note)}</span>` : ""}
       <div class="meta">выдана ${fmtDT(c.created_at)}</div></div>
-      ${c.used_at ? `<a class="badge better" href="#/doctor/${c.submission_id}">заполнена ${fmtD(c.used_at)}</a>` : '<span class="badge same">ждёт заполнения</span>'}</div>
+      ${c.used_at ? `<a class="badge better" href="#/doctor/${c.submission_id}">заполнена ${fmtD(c.used_at)}</a>`
+        : c.draft_at ? `<span class="badge same">заполняет · ${fmtDT(c.draft_at)}</span>` : '<span class="badge none">ждёт заполнения</span>'}</div>
     ${c.used_at ? `<div class="actions pr-link-act"><a class="btn small ghost" href="#/doctor/${c.submission_id}">${I("file-text")}Открыть анкету</a>
         <button class="btn small ghost" data-act="note" data-code="${esc(c.code)}">${I("pencil")}Пометка</button></div>`
       : linkActions(c).replace("</div>", `<button class="btn small ghost" data-act="note" data-code="${esc(c.code)}">${I("pencil")}Пометка</button>
@@ -554,7 +592,7 @@ function renderLinks() {
   });
   document.getElementById("q").addEventListener("input", apply);
   const journal = () => [["Код пациента", "Пометка", "Выдана", "Статус", "Заполнена", "№ анкеты", "Ссылка"]]
-    .concat((codesCache || []).slice().reverse().map((c) => [c.code, c.note || "", fmtDT(c.created_at), c.used_at ? "заполнена" : "ждёт",
+    .concat((codesCache || []).slice().reverse().map((c) => [c.code, c.note || "", fmtDT(c.created_at), c.used_at ? "заполнена" : c.draft_at ? "заполняет" : "ждёт",
       c.used_at ? fmtDT(c.used_at) : "", c.submission_id || "", c.used_at ? "" : linkUrl(c.token)]));
   document.getElementById("jcsv").addEventListener("click", () => downloadCsv(journal(), "priem-zhurnal-ssylok.csv"));
   document.getElementById("jxlsx").addEventListener("click", () => downloadXlsx(journal(), "priem-zhurnal-ssylok.xlsx"));

@@ -35,6 +35,9 @@ create table if not exists pr_codes (
   submission_id bigint
 );
 alter table pr_submissions add column if not exists code text;
+-- черновик по персональной ссылке: ответы восстанавливаются в любом браузере (удаляется после отправки)
+alter table pr_codes add column if not exists draft jsonb;
+alter table pr_codes add column if not exists draft_at timestamptz;
 
 create table if not exists pr_doctor_tokens (
   token_hash text primary key,
@@ -698,16 +701,27 @@ begin
     p_answers := p_answers || jsonb_build_object(code_id, c.code);
   end if;
   insert into pr_submissions (version, answers, code) values (coalesce(p_version, 1), p_answers, c.code) returning id into new_id;
-  if c.code is not null then update pr_codes set used_at = now(), submission_id = new_id where pr_codes.code = c.code; end if;
+  if c.code is not null then update pr_codes set used_at = now(), submission_id = new_id, draft = null where pr_codes.code = c.code; end if;
   return jsonb_build_object('id', new_id);
 end $$;
 
 -- Проверка персональной ссылки и кода (пациенту видно только сам код и использован ли он).
 create or replace function pr_link_info(p_token text) returns jsonb
 language sql stable security definer set search_path = public, pg_temp as $$
-  select coalesce((select jsonb_build_object('code', code, 'used', used_at is not null) from pr_codes
+  select coalesce((select jsonb_build_object('code', code, 'used', used_at is not null, 'draft', case when used_at is null then draft end) from pr_codes
                    where token = coalesce(p_token, '') and length(coalesce(p_token, '')) between 8 and 64),
                   jsonb_build_object('error', 'Ссылка недействительна. Попросите у координатора новую.')) $$;
+
+create or replace function pr_draft_save(p_token text, p_draft jsonb) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_draft is null or jsonb_typeof(p_draft) <> 'object' or octet_length(p_draft::text) > 200000 then
+    perform pr__err('Некорректный черновик');
+  end if;
+  update pr_codes set draft = p_draft, draft_at = now()
+    where token = coalesce(p_token, '') and used_at is null and length(coalesce(p_token, '')) between 8 and 64;
+  return found;
+end $$;
 
 create or replace function pr_code_check(p_code text) returns jsonb
 language sql stable security definer set search_path = public, pg_temp as $$
@@ -785,7 +799,7 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
   return coalesce((select jsonb_agg(jsonb_build_object('code', code, 'token', token, 'note', note, 'created_at', created_at,
-                                    'used_at', used_at, 'submission_id', submission_id) order by created_at desc) from pr_codes), '[]'::jsonb);
+                                    'used_at', used_at, 'submission_id', submission_id, 'draft_at', draft_at) order by created_at desc) from pr_codes), '[]'::jsonb);
 end $$;
 
 create or replace function pr_doctor_new_code(p_token text, p_note text) returns jsonb
@@ -846,7 +860,7 @@ begin
     if exists (select 1 from pg_roles where rolname = 'authenticated') then execute 'revoke all on function ' || f || ' from authenticated'; end if;
   end loop;
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    grant execute on function pr_submit(jsonb, int, text), pr_link_info(text), pr_code_check(text),
+    grant execute on function pr_submit(jsonb, int, text), pr_link_info(text), pr_code_check(text), pr_draft_save(text, jsonb),
       pr_doctor_codes(text), pr_doctor_new_code(text, text), pr_doctor_update_code(text, text, text), pr_doctor_delete_code(text, text),
       pr_doctor_activate(text), pr_doctor_check(text), pr_doctor_logout(text),
       pr_doctor_list(text), pr_doctor_delete(text, bigint) to anon;
