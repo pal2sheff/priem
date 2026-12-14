@@ -88,7 +88,8 @@ const local = {
     const codes = demoCodes();
     let code;
     do { code = String(1000 + Math.floor(Math.random() * 9000)); } while (codes.some((x) => x.code === code));
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const abc = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => abc[b % 32]).join("");
     codes.push({ code, token, note: note || null, created_at: new Date().toISOString(), used_at: null, submission_id: null });
     saveCodes(codes);
     return { code, token };

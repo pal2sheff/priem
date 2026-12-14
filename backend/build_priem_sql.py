@@ -253,7 +253,8 @@ end $$;
 
 create or replace function pr_doctor_new_code(p_token text, p_note text) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare c text; t text; n int := 0; digits int := 4;
+declare c text; t text; n int := 0; digits int := 4; h text; i int;
+  abc text := '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 begin
   if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
   if length(coalesce(p_note, '')) > 100 then perform pr__err('Пометка — не длиннее 100 символов'); end if;
@@ -265,7 +266,16 @@ begin
     n := n + 1;
     if n > 200 then perform pr__err('Не удалось подобрать свободный код'); end if;
   end loop;
-  t := substr(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 1, 24);
+  -- короткий ключ ссылки: 8 символов без похожих букв и цифр (40 бит случайности)
+  loop
+    h := replace(gen_random_uuid()::text, '-', '');
+    h := substr(h, 1, 12) || substr(h, 19, 4);  -- только случайные биты uuid
+    t := '';
+    for i in 0..7 loop
+      t := t || substr(abc, 1 + (('x' || substr(h, i * 2 + 1, 2))::bit(8)::int % 32), 1);
+    end loop;
+    exit when not exists (select 1 from pr_codes where token = t);
+  end loop;
   insert into pr_codes (code, token, note) values (c, t, nullif(btrim(coalesce(p_note, '')), ''));
   return jsonb_build_object('code', c, 'token', t);
 end $$;

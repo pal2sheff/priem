@@ -131,6 +131,7 @@ async function route() {
   }
   if (h.startsWith("#/done")) return renderDone(h.split("/")[2]);
   if (h.startsWith("#/k/")) return openLink(decodeURIComponent(h.slice(4)));
+  if (/^#[2-9A-HJ-NP-Z]{8}$/i.test(h)) return openLink(h.slice(1).toUpperCase());
   return renderStart();
 }
 
@@ -374,7 +375,7 @@ async function renderDoctor(h) {
 
 const doctorTabs = (on) => `<div class="seg pr-tabs"><a href="#/doctor" class="${on === "list" ? "on" : ""}">Анкеты</a><a href="#/doctor/links" class="${on === "links" ? "on" : ""}">Ссылки для пациентов</a></div>`;
 const noteOf = (code) => { const c = (codesCache || []).find((x) => x.code === String(code)); return c && c.note ? c.note : ""; };
-const linkUrl = (tok) => `${location.origin}${location.pathname}#/k/${encodeURIComponent(tok)}`;
+const linkUrl = (tok) => (/^[2-9A-HJ-NP-Z]{8}$/.test(tok) ? `${location.origin}${location.pathname}#${tok}` : `${location.origin}${location.pathname}#/k/${encodeURIComponent(tok)}`);
 const fmtD = (iso) => new Date(iso).toLocaleDateString("ru-RU");
 const sendText = (c) => `Здравствуйте! Перед приёмом в клинике LMB, пожалуйста, заполните анкету: ${linkUrl(c.token)}\nВаш код пациента: ${c.code}.`;
 
