@@ -155,22 +155,34 @@ function renderStart() {
   const ib = document.getElementById("install");
   if (ib) ib.addEventListener("click", install);
   // Скрытый вход в кабинет врача (нужен в установленном приложении, где нет адресной строки):
-  // долгое нажатие на заголовок (2 с) или 5 нажатий с паузами не больше 3 с. Доступ проверяет база по коду врача.
+  // удержание заголовка 1,5 с или 5 нажатий с паузами не больше 3 с. Доступ проверяет база по коду врача.
+  // Касание отслеживается напрямую (touch), чтобы системные жесты телефона не сбрасывали удержание.
   const title = document.getElementById("home-title");
-  let taps = 0, tapTimer, holdTimer;
-  const openDoctor = () => { taps = 0; clearTimeout(holdTimer); location.hash = "#/doctor"; };
-  const cancelHold = () => clearTimeout(holdTimer);
-  title.addEventListener("pointerdown", () => { clearTimeout(holdTimer); holdTimer = setTimeout(openDoctor, 2000); });
-  title.addEventListener("pointerleave", cancelHold);
-  title.addEventListener("pointercancel", cancelHold);
-  title.addEventListener("pointerup", () => {
-    cancelHold();
+  let taps = 0, tapTimer, holdTimer = null, sx = 0, sy = 0, opened = false;
+  const openDoctor = () => { opened = true; taps = 0; holdTimer = null; location.hash = "#/doctor"; };
+  const startHold = (x, y) => { opened = false; sx = x; sy = y; clearTimeout(holdTimer); holdTimer = setTimeout(openDoctor, 1500); };
+  const moveHold = (x, y) => { if (holdTimer && Math.hypot(x - sx, y - sy) > 25) { clearTimeout(holdTimer); holdTimer = null; } };
+  const endHold = () => {
+    if (opened) return;
+    const wasTap = !!holdTimer;
+    clearTimeout(holdTimer); holdTimer = null;
+    if (!wasTap) return;
     taps++;
     clearTimeout(tapTimer);
     tapTimer = setTimeout(() => (taps = 0), 3000);
     if (taps >= 5) openDoctor();
-  });
-  title.addEventListener("contextmenu", (e) => e.preventDefault());
+  };
+  let lastTouch = 0; // после касания браузер шлёт «мышиные» события — их не считаем
+  const isMouse = () => Date.now() - lastTouch > 1000;
+  title.addEventListener("touchstart", (e) => { lastTouch = Date.now(); const t = e.touches[0]; startHold(t.clientX, t.clientY); }, { passive: true });
+  title.addEventListener("touchmove", (e) => { lastTouch = Date.now(); const t = e.touches[0]; moveHold(t.clientX, t.clientY); }, { passive: true });
+  title.addEventListener("touchend", () => { lastTouch = Date.now(); endHold(); });
+  title.addEventListener("touchcancel", () => { lastTouch = Date.now(); }); // системный жест не отменяет удержание
+  title.addEventListener("mousedown", (e) => { if (isMouse()) startHold(e.clientX, e.clientY); });
+  title.addEventListener("mousemove", (e) => { if (isMouse()) moveHold(e.clientX, e.clientY); });
+  title.addEventListener("mouseup", () => { if (isMouse()) endHold(); });
+  title.addEventListener("contextmenu", (e) => e.preventDefault()); // без системного меню при удержании
+  title.addEventListener("selectstart", (e) => e.preventDefault());
   const st = document.getElementById("start");
   if (st) st.addEventListener("click", () => { if (d) draft = d; else newDraft(); location.hash = "#/f/1"; });
   const cont = document.getElementById("cont");
