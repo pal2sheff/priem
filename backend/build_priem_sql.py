@@ -1,0 +1,236 @@
+"""Собирает supabase/priem.sql — базу «Первичного приёма» для отдельного проекта Supabase.
+
+    python -m backend.build_priem_sql
+
+Список вопросов и допустимых ответов берётся из site/form.json, поэтому сервер
+принимает только вопросы и варианты, которые есть в анкете.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FORM = ROOT / "site" / "form.json"
+OUT = ROOT / "supabase" / "priem.sql"
+
+
+def q(s) -> str:
+    return "null" if s is None else "'" + str(s).replace("'", "''") + "'"
+
+
+def lists_sql(form: dict) -> str:
+    items, opts = [], []
+    for sec in form["sections"]:
+        for it in sec["items"]:
+            if it["type"] == "info":
+                continue
+            items.append(f"({q(it['id'])}, {q(it['type'])}, {q(it.get('role'))}, {'true' if it.get('other') else 'false'}, "
+                         f"{it.get('min', 'null')}, {it.get('max', 'null')})")
+            for o in it.get("options", []):
+                opts.append(f"({q(it['id'])}, {q(o['label'])}, {q(o.get('value'))})")
+    return ("insert into pr_items (id, type, role, other, minv, maxv) values\n  " + ",\n  ".join(items) + ";\n"
+            "insert into pr_options (item, label, value) values\n  " + ",\n  ".join(opts) + ";\n")
+
+
+TEMPLATE = r"""-- =====================================================================
+--  Первичный приём — база данных для отдельного проекта Supabase (PostgreSQL).
+--  Файл собран автоматически: python -m backend.build_priem_sql
+--  Выполните его целиком в Supabase → SQL Editor → New query → Run.
+--  Повторный запуск безопасен: анкеты не удаляются.
+--
+--  Безопасность:
+--   * прямой доступ к таблицам из браузера закрыт (RLS без политик + revoke);
+--   * пациент может только отправить анкету (pr_submit) и не может прочитать ни одну анкету;
+--   * анкеты доступны только с токеном врача, выданным после ввода кода доступа;
+--   * сервер принимает только вопросы и варианты ответов из анкеты.
+--
+--  Код доступа врача (показывается один раз — сохраните):  select pr_new_doctor_code();
+-- =====================================================================
+
+create table if not exists pr_config (
+  id int primary key default 1 check (id = 1),
+  doctor_code_hash text
+);
+insert into pr_config (id) values (1) on conflict (id) do nothing;
+
+create table if not exists pr_submissions (
+  id bigint generated always as identity primary key,
+  created_at timestamptz not null default now(),
+  version int not null,
+  answers jsonb not null
+);
+create table if not exists pr_doctor_tokens (
+  token_hash text primary key,
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+create table if not exists pr_doctor_attempts (ts timestamptz not null default now());
+
+-- справочник вопросов анкеты (пересоздаётся при каждом запуске)
+drop table if exists pr_options;
+drop table if exists pr_items;
+create table pr_items (id text primary key, type text not null, role text, other boolean not null, minv int, maxv int);
+create table pr_options (item text not null references pr_items(id), label text not null, value text);
+__LISTS__
+do $$
+declare t text;
+begin
+  foreach t in array array['pr_config','pr_submissions','pr_doctor_tokens','pr_doctor_attempts','pr_items','pr_options'] loop
+    execute format('alter table %I enable row level security', t);
+    execute format('revoke all on table %I from public', t);
+    if exists (select 1 from pg_roles where rolname = 'anon') then execute format('revoke all on table %I from anon', t); end if;
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then execute format('revoke all on table %I from authenticated', t); end if;
+  end loop;
+end $$;
+
+create or replace function pr__err(msg text) returns void language plpgsql as $$
+begin raise exception using message = msg, errcode = 'P0001'; end $$;
+
+create or replace function pr__sha(t text) returns text language sql immutable as $$
+  select encode(sha256(convert_to(t, 'UTF8')), 'hex') $$;
+
+-- ------------------------------------------------------------ отправка анкеты
+create or replace function pr_submit(p_answers jsonb, p_version int) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare k text; v jsonb; base text; it pr_items; e jsonb; n int; new_id bigint;
+  code text; nm text; consent text;
+begin
+  if p_answers is null or jsonb_typeof(p_answers) <> 'object' then perform pr__err('Пустая анкета'); end if;
+  if octet_length(p_answers::text) > 200000 then perform pr__err('Анкета слишком большая'); end if;
+  if (select count(*) from pr_submissions where created_at > now() - interval '10 minutes') >= 60 then
+    perform pr__err('Слишком много анкет за короткое время. Повторите через несколько минут.');
+  end if;
+  for k, v in select * from jsonb_each(p_answers) loop
+    base := regexp_replace(k, '__other$', '');
+    select * into it from pr_items where id = base;
+    if not found then perform pr__err('Неизвестный вопрос в анкете. Обновите страницу.'); end if;
+    if k <> base then
+      if not it.other or jsonb_typeof(v) <> 'string' or length(v #>> '{}') > 300 then perform pr__err('Некорректный ответ «Другое»'); end if;
+      continue;
+    end if;
+    if it.type = 'scale' then
+      if jsonb_typeof(v) <> 'number' or (v #>> '{}')::numeric not between it.minv and it.maxv or (v #>> '{}')::numeric % 1 <> 0 then
+        perform pr__err('Некорректная оценка по шкале');
+      end if;
+    elsif it.type = 'multi' then
+      if jsonb_typeof(v) <> 'array' or jsonb_array_length(v) > 30 then perform pr__err('Некорректный ответ'); end if;
+      for e in select * from jsonb_array_elements(v) loop
+        if jsonb_typeof(e) <> 'string' or not ((it.other and e #>> '{}' = 'Другое')
+            or exists (select 1 from pr_options o where o.item = it.id and o.label = e #>> '{}')) then
+          perform pr__err('Вариант ответа не найден. Обновите страницу.');
+        end if;
+      end loop;
+    elsif it.type = 'single' then
+      if jsonb_typeof(v) <> 'string' or not ((it.other and v #>> '{}' = 'Другое')
+          or exists (select 1 from pr_options o where o.item = it.id and o.label = v #>> '{}')) then
+        perform pr__err('Вариант ответа не найден. Обновите страницу.');
+      end if;
+    else
+      if jsonb_typeof(v) <> 'string' or length(v #>> '{}') > 2000 then perform pr__err('Слишком длинный ответ'); end if;
+    end if;
+  end loop;
+  select p_answers ->> i.id into code from pr_items i where i.role = 'code';
+  select p_answers ->> i.id into nm from pr_items i where i.role = 'name';
+  select o.value into consent from pr_items i join pr_options o on o.item = i.id and o.label = p_answers ->> i.id where i.role = 'consent';
+  if coalesce(consent, '') <> 'yes' then perform pr__err('Без согласия на обработку данных анкету отправить нельзя'); end if;
+  if not (coalesce(code, '') ~ '^\d{4,8}$' or length(btrim(coalesce(nm, ''))) >= 3) then
+    perform pr__err('Укажите код пациента');
+  end if;
+  insert into pr_submissions (version, answers) values (coalesce(p_version, 1), p_answers) returning id into new_id;
+  return jsonb_build_object('id', new_id);
+end $$;
+
+-- ------------------------------------------------------------ врач
+create or replace function pr_set_doctor_code(p_code text) returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_code is null or length(p_code) < 12 then perform pr__err('Код должен быть не короче 12 символов'); end if;
+  update pr_config set doctor_code_hash = pr__sha(p_code) where id = 1;
+  delete from pr_doctor_tokens;
+  return 'Код врача сохранён. Все ранее открытые устройства отключены.';
+end $$;
+
+create or replace function pr_new_doctor_code() returns text
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare c text := substr(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 1, 24);
+begin perform pr_set_doctor_code(c); return c; end $$;
+
+create or replace function pr__doctor_ok(p_token text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_token is null or length(p_token) > 200 then return false; end if;
+  update pr_doctor_tokens set last_used_at = now() where token_hash = pr__sha(p_token);
+  return found;
+end $$;
+
+create or replace function pr_doctor_activate(p_code text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare ch text := (select doctor_code_hash from pr_config where id = 1); tok text;
+begin
+  if ch is null then return jsonb_build_object('error', 'Кабинет врача не настроен: задайте код в Supabase (select pr_new_doctor_code();).'); end if;
+  delete from pr_doctor_attempts where ts < now() - interval '1 day';
+  if (select count(*) from pr_doctor_attempts where ts > now() - interval '15 minutes') >= 10 then
+    return jsonb_build_object('error', 'Слишком много попыток. Повторите через 15 минут.');
+  end if;
+  if p_code is null or pr__sha(btrim(p_code)) <> ch then
+    insert into pr_doctor_attempts default values;
+    return jsonb_build_object('error', 'Неверный код доступа');
+  end if;
+  tok := encode(sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text || clock_timestamp()::text, 'UTF8')), 'hex');
+  insert into pr_doctor_tokens (token_hash) values (pr__sha(tok));
+  return jsonb_build_object('token', tok);
+end $$;
+
+create or replace function pr_doctor_check(p_token text) returns boolean
+language sql security definer set search_path = public, pg_temp as $$ select pr__doctor_ok(p_token) $$;
+
+create or replace function pr_doctor_logout(p_token text) returns boolean
+language sql security definer set search_path = public, pg_temp as $$
+  delete from pr_doctor_tokens where token_hash = pr__sha(coalesce(p_token, '')) returning true $$;
+
+create or replace function pr_doctor_list(p_token text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', id, 'created_at', created_at, 'version', version, 'answers', answers)
+                                    order by id desc) from pr_submissions), '[]'::jsonb);
+end $$;
+
+create or replace function pr_doctor_delete(p_token text, p_id bigint) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  delete from pr_submissions where id = p_id;
+  return found;
+end $$;
+
+-- права: браузер (роль anon) может вызывать только эти функции
+do $$
+declare f text;
+begin
+  for f in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname like 'pr\_%' loop
+    execute 'revoke all on function ' || f || ' from public';
+    if exists (select 1 from pg_roles where rolname = 'anon') then execute 'revoke all on function ' || f || ' from anon'; end if;
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then execute 'revoke all on function ' || f || ' from authenticated'; end if;
+  end loop;
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    grant execute on function pr_submit(jsonb, int), pr_doctor_activate(text), pr_doctor_check(text), pr_doctor_logout(text),
+      pr_doctor_list(text), pr_doctor_delete(text, bigint) to anon;
+  end if;
+end $$;
+
+notify pgrst, 'reload schema';
+"""
+
+
+def main() -> None:
+    form = json.loads(FORM.read_text("utf-8"))
+    OUT.parent.mkdir(exist_ok=True)
+    OUT.write_text(TEMPLATE.replace("__LISTS__", lists_sql(form)).lstrip(), "utf-8")
+    print(f"Сохранено: {OUT}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,50 @@
+# Публикация на GitHub Pages: pal2sheff.github.io/priem/
+# Адрес и публичный ключ Supabase берутся из deploy/priem-supabase.json; без него — демо-версия.
+name: Публикация на GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сборка
+        run: |
+          mkdir -p _site && cp -r site/. _site/
+          python3 - <<'PY'
+          import json, os, pathlib
+          pc = {"mode": "demo", "nameEntry": False}
+          p = pathlib.Path("deploy/priem-supabase.json")
+          if p.exists():
+              f = json.loads(p.read_text())
+              if f.get("url") and f.get("publishable_key"):
+                  pc = {"mode": "supabase", "supabaseUrl": f["url"].strip(), "supabaseKey": f["publishable_key"].strip(),
+                        "nameEntry": bool(f.get("name_entry", False))}
+          pathlib.Path("_site/js/config.js").write_text("window.PRIEM_CONFIG = " + json.dumps(pc) + ";\n")
+          print("Режим:", pc["mode"])
+          # номер версии в адресах файлов — браузер сразу берёт новую версию после публикации
+          build = os.environ.get("GITHUB_SHA", "dev")[:10]
+          for fn in list(pathlib.Path("_site").rglob("*.html")) + list(pathlib.Path("_site/js").glob("*.js")):
+              t = fn.read_text(encoding="utf-8")
+              if "__BUILD__" in t:
+                  fn.write_text(t.replace("__BUILD__", build), encoding="utf-8")
+          PY
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
