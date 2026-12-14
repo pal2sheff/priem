@@ -27,7 +27,7 @@ def db():
         if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated nologin; end if;
       end $$""")
     con.execute("grant usage on schema public to anon")
-    con.execute("drop table if exists pr_options, pr_items, pr_submissions, pr_doctor_tokens, pr_doctor_attempts, pr_config cascade")
+    con.execute("drop table if exists pr_options, pr_items, pr_codes, pr_submissions, pr_doctor_tokens, pr_doctor_attempts, pr_config cascade")
     con.execute(SQL)
     con.execute(SQL)  # повторный запуск безопасен
     con.execute("select pr_set_doctor_code('doctor-code-for-tests')")
@@ -41,34 +41,46 @@ def anon(db, sql, *params):
         return db.execute(sql, [Jsonb(p) if isinstance(p, (dict, list)) else p for p in params]).fetchone()[0]
 
 
-def answers(**extra):
-    a = {ROLE["code"]["id"]: "4821", ROLE["consent"]["id"]: CONSENT_YES, ROLE["age"]["id"]: "45"}
-    a.update(extra)
-    return a
-
-
-def submit(db, a):
-    return anon(db, "select pr_submit(%s, 1)", a)
-
-
 def token(db):
     r = anon(db, "select pr_doctor_activate(%s)", "doctor-code-for-tests")
     return r["token"]
 
 
+def new_code(db, note=None):
+    r = anon(db, "select pr_doctor_new_code(%s, %s)", token(db), note)
+    return r["code"], r["token"]
+
+
+def answers(code=None, **extra):
+    a = {ROLE["code"]["id"]: code, ROLE["consent"]["id"]: CONSENT_YES, ROLE["age"]["id"]: "45"}
+    if code is None:
+        del a[ROLE["code"]["id"]]
+    a.update(extra)
+    return a
+
+
+def submit(db, a, link=None):
+    return anon(db, "select pr_submit(%s, 1, %s)", a, link)
+
+
+def issued(db):
+    return new_code(db)[0]
+
+
 def test_tables_closed(db):
-    for t in ["pr_submissions", "pr_config", "pr_doctor_tokens", "pr_items"]:
+    for t in ["pr_submissions", "pr_config", "pr_doctor_tokens", "pr_items", "pr_codes"]:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             anon(db, f"select count(*) from {t}")
 
 
 def test_submit_and_doctor_reads(db):
     sex = ROLE["sex"]
-    r = submit(db, answers(**{sex["id"]: sex["options"][1]["label"]}))
+    code = issued(db)
+    r = submit(db, answers(code, **{sex["id"]: sex["options"][1]["label"]}))
     assert r["id"] > 0
     t = token(db)
     lst = anon(db, "select pr_doctor_list(%s)", t)
-    assert any(x["id"] == r["id"] and x["answers"][ROLE["code"]["id"]] == "4821" for x in lst)
+    assert any(x["id"] == r["id"] and x["answers"][ROLE["code"]["id"]] == code for x in lst)
     assert anon(db, "select pr_doctor_delete(%s, %s)", t, r["id"]) is True
     assert not any(x["id"] == r["id"] for x in anon(db, "select pr_doctor_list(%s)", t))
 
@@ -80,25 +92,66 @@ def test_patient_cannot_read(db):
     assert "error" in r and "token" not in r
 
 
+def test_personal_link(db):
+    code, link = new_code(db, "приём 10:30")
+    assert anon(db, "select pr_link_info(%s)", link) == {"code": code, "used": False}
+    assert "error" in anon(db, "select pr_link_info(%s)", "wrong-token-123")
+    # по ссылке код подставляет сервер, даже если в ответах его нет или он другой
+    r = submit(db, answers(None), link)
+    lst = anon(db, "select pr_doctor_list(%s)", token(db))
+    assert next(x for x in lst if x["id"] == r["id"])["answers"][ROLE["code"]["id"]] == code
+    codes = anon(db, "select pr_doctor_codes(%s)", token(db))
+    row = next(c for c in codes if c["code"] == code)
+    assert row["used_at"] and row["submission_id"] == r["id"] and row["note"] == "приём 10:30"
+    assert anon(db, "select pr_link_info(%s)", link)["used"] is True
+    with pytest.raises(psycopg.errors.RaiseException, match="уже отправлена"):
+        submit(db, answers(None), link)
+    # использованную ссылку удалить нельзя, неиспользованную — можно
+    assert anon(db, "select pr_doctor_delete_code(%s, %s)", token(db), code) is False
+    c2, l2 = new_code(db)
+    assert anon(db, "select pr_doctor_delete_code(%s, %s)", token(db), c2) is True
+    assert "error" in anon(db, "select pr_link_info(%s)", l2)
+
+
+def test_manual_code_must_be_issued(db):
+    assert "error" in anon(db, "select pr_code_check(%s)", "0001")
+    with pytest.raises(psycopg.errors.RaiseException, match="не найден"):
+        submit(db, answers("0001"))
+    code = issued(db)
+    assert anon(db, "select pr_code_check(%s)", code) == {"ok": True}
+    submit(db, answers(code))
+    assert "уже отправлена" in anon(db, "select pr_code_check(%s)", code)["error"]
+
+
+def test_codes_doctor_only(db):
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        anon(db, "select pr_doctor_codes(%s)", "bad")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        anon(db, "select pr_doctor_new_code(%s, null)", "bad")
+
+
 @pytest.mark.parametrize("bad, msg", [
     ({ROLE["consent"]["id"]: CONSENT_NO}, "согласия"),
     ({ROLE["code"]["id"]: "12"}, "код"),
+    ({ROLE["code"]["id"]: "9999"}, "не найден"),
     ({"q_unknown": "x"}, "Неизвестный вопрос"),
     ({ROLE["sex"]["id"]: "Инопланетянин"}, "Вариант ответа"),
     ({ROLE["code"]["id"] + "__other": "x"}, "Другое"),
     ({ROLE["age"]["id"]: "x" * 2001}, "длинный"),
 ])
 def test_validation(db, bad, msg):
+    a = answers(issued(db))
+    a.update(bad)
     with pytest.raises(psycopg.errors.RaiseException) as e:
-        submit(db, answers(**bad))
+        submit(db, a)
     assert msg.lower() in str(e.value).lower()
 
 
 def test_scale_and_multi_checked(db):
     scale = next(i for i in ITEMS.values() if i["type"] == "scale")
     multi = next(i for i in ITEMS.values() if i["type"] == "multi")
-    assert submit(db, answers(**{scale["id"]: 7, multi["id"]: [multi["options"][0]["label"]]}))["id"] > 0
+    assert submit(db, answers(issued(db), **{scale["id"]: 7, multi["id"]: [multi["options"][0]["label"]]}))["id"] > 0
     with pytest.raises(psycopg.errors.RaiseException):
-        submit(db, answers(**{scale["id"]: 11}))
+        submit(db, answers(issued(db), **{scale["id"]: 11}))
     with pytest.raises(psycopg.errors.RaiseException):
-        submit(db, answers(**{multi["id"]: ["нет такого"]}))
+        submit(db, answers(issued(db), **{multi["id"]: ["нет такого"]}))

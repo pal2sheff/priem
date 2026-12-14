@@ -37,7 +37,13 @@ async function rpc(fn, args) {
 }
 
 const supa = {
-  submit: (answers, version) => rpc("pr_submit", { p_answers: answers, p_version: version }),
+  submit: (answers, version, link) => rpc("pr_submit", { p_answers: answers, p_version: version, p_token: link || null }),
+  linkInfo: (link) => rpc("pr_link_info", { p_token: link }),
+  codeCheck: (code) => rpc("pr_code_check", { p_code: code }),
+  codes: () => rpc("pr_doctor_codes", { p_token: token() }),
+  newCode: (note) => rpc("pr_doctor_new_code", { p_token: token(), p_note: note || null }),
+  updateCode: (code, note) => rpc("pr_doctor_update_code", { p_token: token(), p_code: code, p_note: note || null }),
+  deleteCode: (code) => rpc("pr_doctor_delete_code", { p_token: token(), p_code: code }),
   async doctorCheck() {
     if (!token()) return false;
     try { const ok = await rpc("pr_doctor_check", { p_token: token() }); if (!ok) safeDel(KEY_TOKEN); return !!ok; } catch { return false; }
@@ -53,15 +59,42 @@ const supa = {
 };
 
 // Демо: всё хранится в этом браузере, код врача — demo.
+const KEY_DEMO_CODES = "pr.demoCodes";
 const demoList = () => { try { return JSON.parse(safeGet(KEY_DEMO) || "[]"); } catch { return []; } };
+const demoCodes = () => { try { return JSON.parse(safeGet(KEY_DEMO_CODES) || "[]"); } catch { return []; } };
+const saveCodes = (c) => safeSet(KEY_DEMO_CODES, JSON.stringify(c));
+const USED = "Анкета по этому коду уже отправлена. Если нужно заполнить заново, попросите новую ссылку.";
+const BADLINK = "Ссылка недействительна. Попросите у координатора новую.";
+const NOCODE = "Код не найден. Проверьте код или попросите у координатора ссылку.";
 const local = {
-  async submit(answers, version) {
+  async submit(answers, version, link, codeId) {
+    const codes = demoCodes();
+    const c = link ? codes.find((x) => x.token === link) : codes.find((x) => Object.values(answers).includes(x.code));
+    if (link && !c) throw new Error(BADLINK);
+    if (!c) throw new Error(NOCODE);
+    if (c.used_at) throw new Error(USED);
     const list = demoList();
     const id = list.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+    if (codeId) answers = { ...answers, [codeId]: c.code };
     list.push({ id, created_at: new Date().toISOString(), version, answers });
     safeSet(KEY_DEMO, JSON.stringify(list));
+    c.used_at = new Date().toISOString(); c.submission_id = id; saveCodes(codes);
     return { id };
   },
+  async linkInfo(link) { const c = demoCodes().find((x) => x.token === link); return c ? { code: c.code, used: !!c.used_at } : { error: BADLINK }; },
+  async codeCheck(code) { const c = demoCodes().find((x) => x.code === String(code).trim()); return !c ? { error: NOCODE } : c.used_at ? { error: USED } : { ok: true }; },
+  codes: async () => demoCodes().slice().reverse(),
+  async newCode(note) {
+    const codes = demoCodes();
+    let code;
+    do { code = String(1000 + Math.floor(Math.random() * 9000)); } while (codes.some((x) => x.code === code));
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+    codes.push({ code, token, note: note || null, created_at: new Date().toISOString(), used_at: null, submission_id: null });
+    saveCodes(codes);
+    return { code, token };
+  },
+  async updateCode(code, note) { const c = demoCodes(); const x = c.find((y) => y.code === code); if (x) { x.note = note || null; saveCodes(c); } return !!x; },
+  async deleteCode(code) { const c = demoCodes(); const n = c.filter((x) => !(x.code === code && !x.used_at)); saveCodes(n); return n.length !== c.length; },
   doctorCheck: async () => !!token(),
   async doctorActivate(code) {
     if (String(code).trim().toLowerCase() !== "demo") throw new Error("В демо-версии код врача: demo");

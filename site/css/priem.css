@@ -82,3 +82,20 @@ body.priem main#app { padding-bottom: calc(40px + env(safe-area-inset-bottom)); 
 input[type="search"], input[type="time"] { width: 100%; font: inherit; font-size: 16px; color: var(--text); background-color: var(--surface-2);
   border: 1.5px solid transparent; border-radius: 12px; padding: 11px 13px; min-height: 48px; -webkit-appearance: none; appearance: none; }
 input[type="time"] { max-width: 200px; color-scheme: dark; }
+/* персональные ссылки */
+.pr-code { margin: 6px 0 0; font-size: 1.05rem; }
+.pr-code b { color: var(--accent); letter-spacing: .06em; }
+.pr-tabs { margin-bottom: 18px; }
+.pr-new { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.pr-new-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 12px; }
+.pr-bigcode { font-size: 2.4rem; font-weight: 800; letter-spacing: .08em; color: var(--accent); line-height: 1.1; }
+.pr-qr { width: 150px; height: 150px; image-rendering: pixelated; background: #fff; border-radius: 10px; padding: 6px; flex: none; }
+.pr-qr-box { text-align: center; }
+.pr-qr-box .pr-qr { width: 240px; height: 240px; margin: 8px auto; display: block; }
+.pr-linkval { font-size: .85rem !important; }
+.pr-lrow { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; width: 100%; }
+.pr-lcode { font-size: 1.15rem; letter-spacing: .05em; }
+#codes li { display: block; }
+.pr-link-act { margin: 8px 0 0; gap: 8px; }
+.pr-link-act .btn { text-decoration: none; }
+a.badge { text-decoration: none; }
