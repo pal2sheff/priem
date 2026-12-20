@@ -97,6 +97,10 @@ export function validateSection(sec, answers) {
 
 // ------------------------------------------------------------------ баллы
 const band = (bands, v) => { const b = (bands || []).find(([lo, hi]) => v >= lo && v <= hi); return b ? b[2] : ""; };
+// Ответы IPSS из первой версии анкеты (5 вариантов вместо стандартных 6) пересчитываются в диапазон баллов:
+// «Часто» — это 3 или 4, «Иногда» — 2 или 3. Точный балл по таким ответам назвать нельзя, поэтому итог — от и до.
+const LEGACY = { lut: { "Никогда": [0, 0], "Редко": [1, 1], "Иногда": [2, 3], "Часто": [3, 4], "Почти всегда": [5, 5], "4 раза и более": [4, 5] } };
+const bandSpan = (bands, lo, hi) => { const a = band(bands, lo), b = band(bands, hi); return a === b ? a : `${a} или ${b}`; };
 // Возвращает [{ id, title, value, max, label, note, partial }] только для заполненных опросников.
 export function computeScores(form, answers) {
   const all = items(form);
@@ -151,18 +155,31 @@ export function computeScores(form, answers) {
     }
     const its = all.filter((i) => (sc.from || [sc.id]).includes(i.score));
     if (sc.needs && !all.some((i) => i.score === sc.needs && !isEmpty(answers[i.id]))) continue;
-    // ответы старой версии анкеты, которых нет среди нынешних вариантов, в сумму не входят
-    const answered = its.filter((i) => !isEmpty(answers[i.id]) && optIndex(i, answers[i.id]) >= 0);
+    // ответы старой версии анкеты, которых нет среди нынешних вариантов: если для шкалы есть таблица пересчёта (LEGACY),
+    // они входят в сумму диапазоном «от и до», иначе в сумму не входят
+    const legacy = LEGACY[sc.id] || {};
+    const span = (i) => {
+      const a = answers[i.id];
+      if (isEmpty(a)) return null;
+      const k = optIndex(i, a);
+      if (k >= 0) return [k, k];
+      return legacy[a] || null;
+    };
+    const answered = its.filter((i) => span(i));
     if (!answered.length) continue;
-    const v = answered.reduce((s, i) => s + optIndex(i, answers[i.id]) + (sc.offset || 0), 0);
+    const lo = answered.reduce((s, i) => s + span(i)[0] + (sc.offset || 0), 0);
+    const hi = answered.reduce((s, i) => s + span(i)[1] + (sc.offset || 0), 0);
+    const v = lo;
+    const approx = hi !== lo;
     const partial = answered.length < its.length;
-    const r = { id: sc.id, title: sc.title, value: v, max: sc.max, label: partial ? "" : band(sc.bands, v), note: sc.note || "", partial };
+    const r = { id: sc.id, title: sc.title, value: v, max: sc.max, label: partial ? "" : approx ? bandSpan(sc.bands, lo, hi) : band(sc.bands, v), note: sc.note || "", partial };
+    if (approx) r.note = `ответы первой версии анкеты, балл ориентировочно от ${lo} до ${hi}` + (r.note ? `; ${r.note}` : "");
     if (partial) r.note = `отвечено ${answered.length} из ${its.length}` + (r.note ? `; ${r.note}` : "");
     if (sc.qol) {
       const q = all.find((i) => i.score === sc.id + "_qol");
       if (q && !isEmpty(answers[q.id]) && optIndex(q, answers[q.id]) >= 0) r.extra = `качество жизни: ${optIndex(q, answers[q.id])} из ${q.options.length - 1} — ${String(answers[q.id]).toLowerCase()}`;
     }
-    if (sc.subscales && !partial) {
+    if (sc.subscales && !partial && !approx) {
       r.extra = sc.subscales.map((sub) => `${sub.title} ${sub.idx.reduce((t, k) => t + optIndex(its[k], answers[its[k].id]) + (sc.offset || 0), 0)} из ${sub.max}`).join(", ");
     }
     out.push(r);
