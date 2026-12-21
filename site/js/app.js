@@ -14,6 +14,7 @@ const DRAFT_DAYS = 14;
 const EXCLUSIVE = /^(Ничего из этого|Никаких|Не знаю|Результатов нет|Предпочитаю обсудить с врачом|Нет)$/;
 
 let form;
+const BUILD = "__BUILD__"; // номер версии, подставляется при публикации
 let installPrompt = null;
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; const b = document.getElementById("install"); if (b) b.hidden = false; });
 window.addEventListener("appinstalled", () => { installPrompt = null; const b = document.getElementById("install"); if (b) b.hidden = true; });
@@ -616,7 +617,18 @@ function renderLinks() {
       const out = document.getElementById("new-out");
       out.innerHTML = `<div class="pr-new"><div class="pr-new-top"><div><span class="muted">Код пациента</span><div class="pr-bigcode">${esc(c.code)}</div></div>${await qrImg(linkUrl(c.token))}</div>
         <input type="text" readonly value="${esc(shareUrl(c))}" aria-label="Ссылка для пациента" class="pr-linkval">
-        ${!c.short_url && !DEMO ? '<p class="hint">Короткую ссылку получить не удалось, используется обычная. Её можно сократить позже: откройте код в журнале.</p>' : ""}${linkActions(c)}</div>`;
+        ${!c.short_url && !DEMO ? `<p class="hint">Короткую ссылку получить не удалось, используется обычная.</p>
+        <div class="actions pr-link-act"><button class="btn small" id="reshort">${I("link")}Сократить ссылку</button></div>` : ""}${linkActions(c)}</div>`;
+      const rs = document.getElementById("reshort");
+      if (rs) rs.addEventListener("click", async () => {
+        rs.disabled = true; rs.textContent = "Сокращаем…";
+        if (await ensureShort(c)) {
+          document.querySelector(".pr-linkval").value = shareUrl(c);
+          document.querySelectorAll(`[data-wa="${c.code}"]`).forEach((a) => { a.href = `https://wa.me/?text=${encodeURIComponent(sendText(c))}`; });
+          rs.closest(".pr-link-act").previousElementSibling.remove(); rs.closest(".pr-link-act").remove();
+          toast("Короткая ссылка готова");
+        } else { rs.disabled = false; rs.innerHTML = `${I("link")}Сократить ссылку`; toast("Сервис коротких ссылок не отвечает. Попробуйте ещё раз позже.", true); }
+      });
       document.getElementById("note").value = "";
       out.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (e) { document.getElementById("err").textContent = e.message; }
@@ -705,6 +717,7 @@ function renderList() {
     }).join("")}</ul>` : '<p class="muted">Анкет пока нет.</p>'}</section>
     <div class="actions"><button class="btn small ghost" id="csv">${I("file-down")}Экспорт CSV</button>
       <button class="btn small ghost" id="xlsx">${I("file-down")}Экспорт Excel</button></div>
+    <p class="hint center">версия ${esc(BUILD)}</p>
     <div class="actions"><button class="btn small danger" id="logout">${I("x")}Выйти из кабинета на этом устройстве</button></div></div>`;
   document.getElementById("reload").addEventListener("click", () => { doctorCache = null; route(); });
   document.getElementById("q").addEventListener("input", (e) => {
