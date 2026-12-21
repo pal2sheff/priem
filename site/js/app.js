@@ -1,7 +1,7 @@
 // «Первичный приём»: анкета пациента перед консультацией и кабинет врача.
 import { icon } from "./icon-map.js?v=__BUILD__";
 import { downloadCsv, downloadXlsx } from "./export.js?v=__BUILD__";
-import { api, DEMO, KEY_DRAFT, safeGet, safeSet, safeDel } from "./storage.js?v=__BUILD__";
+import { api, DEMO, KEY_DRAFT, safeGet, safeSet, safeDel, shortenUrl } from "./storage.js?v=__BUILD__";
 import { buildReport, answerText, reportMarkdown } from "./report.js?v=__BUILD__";
 import { OTHER, items, sectionById, roleItem, answerOf, optionValue, nextSectionId, prune, validateSection, computeScores } from "./engine.js?v=__BUILD__";
 
@@ -466,7 +466,20 @@ const doctorTabs = (on) => `<div class="seg pr-tabs"><a href="#/doctor" class="$
 const noteOf = (code) => { const c = (codesCache || []).find((x) => x.code === String(code)); return c && c.note ? c.note : ""; };
 const linkUrl = (tok) => (/^[2-9A-HJ-NP-Z]{8}$/.test(tok) ? `${location.origin}${location.pathname}#${tok}` : `${location.origin}${location.pathname}#/k/${encodeURIComponent(tok)}`);
 const fmtD = (iso) => new Date(iso).toLocaleDateString("ru-RU");
-const sendText = (c) => `Здравствуйте! Перед приёмом в клинике LMB, пожалуйста, заполните анкету: ${linkUrl(c.token)}\nВаш код пациента: ${c.code}.`;
+// ссылка для отправки пациенту: короткая (clck.ru), если получена, иначе обычная
+const shareUrl = (c) => c.short_url || linkUrl(c.token);
+// получить короткую ссылку для кода и сохранить её в базе; false — не вышло
+async function ensureShort(c) {
+  if (c.short_url) return true;
+  const short = await shortenUrl(linkUrl(c.token));
+  if (!short) return false;
+  try { await api.setShort(c.code, short); } catch { /* ссылка всё равно годится для отправки */ }
+  c.short_url = short;
+  const cached = (codesCache || []).find((x) => x.code === c.code);
+  if (cached) cached.short_url = short;
+  return true;
+}
+const sendText = (c) => `Здравствуйте! Перед приёмом в клинике LMB, пожалуйста, заполните анкету: ${shareUrl(c)}\nВаш код пациента: ${c.code}.`;
 
 function loadScript(src) {
   return new Promise((res, rej) => {
@@ -491,7 +504,7 @@ async function copyText(t) {
 function linkActions(c) {
   return `<div class="actions pr-link-act">
     <button class="btn small" data-act="copy" data-code="${esc(c.code)}">${I("copy")}Скопировать</button>
-    <a class="btn small ghost" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(sendText(c))}">${I("link")}WhatsApp</a>
+    <a class="btn small ghost" data-wa="${esc(c.code)}" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(sendText(c))}">${I("link")}WhatsApp</a>
     ${navigator.share ? `<button class="btn small ghost" data-act="share" data-code="${esc(c.code)}">${I("smartphone")}Отправить</button>` : ""}
     <button class="btn small ghost" data-act="qr" data-code="${esc(c.code)}">${I("qr-code")}QR-код</button></div>`;
 }
@@ -580,6 +593,13 @@ function renderLinks() {
     <div class="actions"><button class="btn small ghost" id="jcsv">${I("file-down")}Журнал в CSV</button>
       <button class="btn small ghost" id="jxlsx">${I("file-down")}Журнал в Excel</button></div></div>`;
   const byCode = (code) => (codesCache || []).find((x) => x.code === code);
+  // коды без короткой ссылки (выданные раньше) сокращаем в фоне — к нажатию кнопок ссылка уже готова
+  if (!DEMO) (async () => {
+    for (const c of codes.filter((x) => !x.used_at && !x.short_url).slice(0, 8)) {
+      if (location.hash !== "#/doctor/links" || !(await ensureShort(c))) continue;
+      document.querySelectorAll(`[data-wa="${c.code}"]`).forEach((a) => { a.href = `https://wa.me/?text=${encodeURIComponent(sendText(c))}`; });
+    }
+  })();
   document.getElementById("new").addEventListener("click", async (ev) => {
     const btn = ev.currentTarget; btn.disabled = true;
     document.getElementById("err").textContent = "";
@@ -587,6 +607,7 @@ function renderLinks() {
       const r = await api.newCode(document.getElementById("note").value.trim());
       codesCache = await api.codes();
       const c = byCode(r.code) || { ...r, note: document.getElementById("note").value.trim() };
+      await ensureShort(c);
       if (!document.getElementById("codes")) renderLinks(); // первый код: появляется журнал
       else {
         document.getElementById("codes").insertAdjacentHTML("afterbegin", row(c));
@@ -594,7 +615,8 @@ function renderLinks() {
       }
       const out = document.getElementById("new-out");
       out.innerHTML = `<div class="pr-new"><div class="pr-new-top"><div><span class="muted">Код пациента</span><div class="pr-bigcode">${esc(c.code)}</div></div>${await qrImg(linkUrl(c.token))}</div>
-        <input type="text" readonly value="${esc(linkUrl(c.token))}" aria-label="Ссылка для пациента" class="pr-linkval">${linkActions(c)}</div>`;
+        <input type="text" readonly value="${esc(shareUrl(c))}" aria-label="Ссылка для пациента" class="pr-linkval">
+        ${!c.short_url && !DEMO ? '<p class="hint">Короткую ссылку получить не удалось, используется обычная. Её можно сократить позже: откройте код в журнале.</p>' : ""}${linkActions(c)}</div>`;
       document.getElementById("note").value = "";
       out.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (e) { document.getElementById("err").textContent = e.message; }
@@ -606,8 +628,8 @@ function renderLinks() {
     const c = byCode(b.dataset.code);
     if (!c) return;
     const act = b.dataset.act;
-    if (act === "copy") copyText(linkUrl(c.token));
-    else if (act === "share") navigator.share({ title: "Анкета клиники LMB", text: sendText(c) }).catch(() => {});
+    if (act === "copy") { await ensureShort(c); copyText(shareUrl(c)); }
+    else if (act === "share") { await ensureShort(c); navigator.share({ title: "Анкета клиники LMB", text: sendText(c) }).catch(() => {}); }
     else if (act === "qr") showQr(c);
     else if (act === "note") {
       const v = await askNote(c);
@@ -632,7 +654,7 @@ function renderLinks() {
   document.getElementById("q").addEventListener("input", apply);
   const journal = () => [["Код пациента", "Пометка", "Выдана", "Статус", "Заполнена", "№ анкеты", "Ссылка"]]
     .concat((codesCache || []).slice().reverse().map((c) => [c.code, c.note || "", fmtDT(c.created_at), c.used_at ? "заполнена" : c.draft_at ? "заполняет" : "ждёт",
-      c.used_at ? fmtDT(c.used_at) : "", c.submission_id || "", c.used_at ? "" : linkUrl(c.token)]));
+      c.used_at ? fmtDT(c.used_at) : "", c.submission_id || "", c.used_at ? "" : shareUrl(c)]));
   document.getElementById("jcsv").addEventListener("click", () => downloadCsv(journal(), "priem-zhurnal-ssylok.csv"));
   document.getElementById("jxlsx").addEventListener("click", () => downloadXlsx(journal(), "priem-zhurnal-ssylok.xlsx"));
 }

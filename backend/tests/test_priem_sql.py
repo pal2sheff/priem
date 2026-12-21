@@ -148,6 +148,18 @@ def test_connector(db):
         anon(db, "select pr_doctor_new_connector(%s, null)", "bad")
 
 
+def test_short_url(db):
+    code, _ = new_code(db)
+    t = token(db)
+    assert anon(db, "select pr_doctor_set_short(%s, %s, %s)", t, code, "https://clck.ru/3XdjAb") is True
+    assert next(c for c in anon(db, "select pr_doctor_codes(%s)", t) if c["code"] == code)["short_url"] == "https://clck.ru/3XdjAb"
+    for bad in ["http://clck.ru/abc", "https://evil.example/abc", "https://clck.ru/", "https://clck.ru/a/b"]:
+        with pytest.raises(psycopg.errors.RaiseException):
+            anon(db, "select pr_doctor_set_short(%s, %s, %s)", t, code, bad)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        anon(db, "select pr_doctor_set_short(%s, %s, %s)", "bad", code, "https://clck.ru/abc")
+
+
 def test_manual_code_must_be_issued(db):
     assert "error" in anon(db, "select pr_code_check(%s)", "0001")
     with pytest.raises(psycopg.errors.RaiseException, match="не найден"):

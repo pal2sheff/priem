@@ -45,6 +45,7 @@ const supa = {
   newCode: (note) => rpc("pr_doctor_new_code", { p_token: token(), p_note: note || null }),
   updateCode: (code, note) => rpc("pr_doctor_update_code", { p_token: token(), p_code: code, p_note: note || null }),
   deleteCode: (code) => rpc("pr_doctor_delete_code", { p_token: token(), p_code: code }),
+  setShort: (code, short) => rpc("pr_doctor_set_short", { p_token: token(), p_code: code, p_short: short || null }),
   connectors: () => rpc("pr_doctor_connectors", { p_token: token() }),
   newConnector: (label) => rpc("pr_doctor_new_connector", { p_token: token(), p_label: label || null }),
   revokeConnector: (id) => rpc("pr_doctor_revoke_connector", { p_token: token(), p_id: id }),
@@ -103,6 +104,7 @@ const local = {
   async updateCode(code, note) { const c = demoCodes(); const x = c.find((y) => y.code === code); if (x) { x.note = note || null; saveCodes(c); } return !!x; },
   async deleteCode(code) { const c = demoCodes(); const n = c.filter((x) => !(x.code === code && !x.used_at)); saveCodes(n); return n.length !== c.length; },
   doctorCheck: async () => !!token(),
+  async setShort(code, short) { const c = demoCodes(); const x = c.find((y) => y.code === code); if (x) { x.short_url = short || null; saveCodes(c); } return !!x; },
   connectors: async () => [],
   async newConnector() { throw new Error("ИИ-коннектор работает только с рабочей базой, не в демо-версии."); },
   revokeConnector: async () => true,
@@ -115,5 +117,18 @@ const local = {
   list: async () => demoList().slice().reverse(),
   async remove(id) { safeSet(KEY_DEMO, JSON.stringify(demoList().filter((x) => x.id !== id))); return true; },
 };
+
+// Короткая ссылка через clck.ru (Яндекс): адрес вида https://clck.ru/XXXXXX. null — если сервис недоступен.
+export async function shortenUrl(url) {
+  if (DEMO) return null;
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 8000);
+    const res = await fetch(`https://clck.ru/--?url=${encodeURIComponent(url)}`, { signal: ctl.signal, referrerPolicy: "no-referrer", cache: "no-store" });
+    clearTimeout(t);
+    const text = (await res.text()).trim();
+    return res.ok && /^https:\/\/clck\.ru\/[A-Za-z0-9_-]{3,20}$/.test(text) ? text : null;
+  } catch { return null; }
+}
 
 export const api = DEMO ? local : supa;

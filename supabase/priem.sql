@@ -38,6 +38,8 @@ alter table pr_submissions add column if not exists code text;
 -- черновик по персональной ссылке: ответы восстанавливаются в любом браузере (удаляется после отправки)
 alter table pr_codes add column if not exists draft jsonb;
 alter table pr_codes add column if not exists draft_at timestamptz;
+-- короткая ссылка clck.ru, полученная кабинетом врача (для журнала и повторной отправки)
+alter table pr_codes add column if not exists short_url text;
 
 -- ключи ИИ-коннектора (ChatGPT, Claude): только чтение анкет; хранится хеш ключа
 create table if not exists pr_connector_keys (
@@ -858,7 +860,7 @@ language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
   return coalesce((select jsonb_agg(jsonb_build_object('code', code, 'token', token, 'note', note, 'created_at', created_at,
-                                    'used_at', used_at, 'submission_id', submission_id, 'draft_at', draft_at) order by created_at desc) from pr_codes), '[]'::jsonb);
+                                    'used_at', used_at, 'submission_id', submission_id, 'draft_at', draft_at, 'short_url', short_url) order by created_at desc) from pr_codes), '[]'::jsonb);
 end $$;
 
 create or replace function pr_doctor_new_code(p_token text, p_note text) returns jsonb
@@ -888,6 +890,15 @@ begin
   end loop;
   insert into pr_codes (code, token, note) values (c, t, nullif(btrim(coalesce(p_note, '')), ''));
   return jsonb_build_object('code', c, 'token', t);
+end $$;
+
+create or replace function pr_doctor_set_short(p_token text, p_code text, p_short text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not pr__doctor_ok(p_token) then raise exception using message = 'Доступ запрещён', errcode = '42501'; end if;
+  if p_short is not null and p_short !~ '^https://clck\.ru/[A-Za-z0-9_-]{3,20}$' then perform pr__err('Некорректная короткая ссылка'); end if;
+  update pr_codes set short_url = p_short where code = p_code;
+  return found;
 end $$;
 
 create or replace function pr_doctor_update_code(p_token text, p_code text, p_note text) returns boolean
@@ -974,7 +985,7 @@ begin
   end loop;
   if exists (select 1 from pg_roles where rolname = 'anon') then
     grant execute on function pr_submit(jsonb, int, text), pr_link_info(text), pr_code_check(text), pr_draft_save(text, jsonb),
-      pr_doctor_codes(text), pr_doctor_new_code(text, text), pr_doctor_update_code(text, text, text), pr_doctor_delete_code(text, text),
+      pr_doctor_codes(text), pr_doctor_set_short(text, text, text), pr_doctor_new_code(text, text), pr_doctor_update_code(text, text, text), pr_doctor_delete_code(text, text),
       pr_doctor_connectors(text), pr_doctor_new_connector(text, text), pr_doctor_revoke_connector(text, bigint),
       pr_connector_list(text, int), pr_connector_get(text, bigint),
       pr_doctor_activate(text), pr_doctor_check(text), pr_doctor_logout(text),
